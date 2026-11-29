@@ -276,10 +276,536 @@ export const checks = [
     await expectValue(page, 'field-sizeRange', 'XS, S, M, L, XL, 2XL, 3XL');
     assert.equal(await page.locator('[data-page="cover"] img').count(), 0);
   } },
-  { name: 'no console or page errors during the run', async fn({ errors }) {
-    assert.deepEqual(errors, []);
-  } },
 ];
+
+// ---- Task 4: dimension lines, markers, flats, AI wiring, colour detection ---------------
+// Every /api/* call below is answered here by page.route. Nothing reaches the AI service.
+
+const COST_NOTE = 'about 8 credits per drawing at 2K; check kie.ai for the current price';
+const AI_ON = { ai: true, passcodeRequired: false, flatCostNote: COST_NOTE, aiBlockedReason: null };
+const SEND_NOTICE = 'This sends the photo to the AI service (kie.ai) to be processed. Continue?';
+const AI_SEPARATOR = '— AI estimate, check before sending —';
+const XSS = '<img src=x onerror=window.__xss=1>';
+
+/** Answer every /api/* request from state.api[name]; anything unexpected gets a 500 and is recorded. */
+async function installApi({ page, state }) {
+  if (state.api) return;
+  state.api = {};
+  state.calls = [];
+  await page.route('**/api/**', async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const name = url.pathname.replace(/^\/api\//, '');
+    const handler = state.api[name];
+    if (name === 'config' && !handler) return route.fallback();
+    let body = null;
+    try { body = req.postDataJSON(); } catch { body = null; }
+    if (name !== 'config') state.calls.push({ name, headers: req.headers(), body, query: Object.fromEntries(url.searchParams) });
+    const out = handler
+      ? await handler({ headers: req.headers(), body, query: Object.fromEntries(url.searchParams) })
+      : { status: 500, json: { error: `Unexpected call to ${name} in the smoke test.` } };
+    return route.fulfill({ status: out.status ?? 200, contentType: 'application/json', body: JSON.stringify(out.json) });
+  });
+}
+const callsTo = (state, name) => state.calls.filter((c) => c.name === name).length;
+
+/** Console errors the browser logs for an HTTP status a check asked for on purpose. */
+function forgive(errors, from, pattern) {
+  for (let i = errors.length - 1; i >= from; i--) if (pattern.test(errors[i])) errors.splice(i, 1);
+}
+
+async function reloadReady(page) {
+  await waitSaved(page);
+  await page.reload();
+  await page.waitForSelector('body[data-ready="true"]');
+  await page.waitForSelector(tid('field-styleName'));
+}
+
+/** A PNG drawn in the page: "flat" is a black outline on white, "photo" a coloured garment on a pale backdrop. */
+async function drawPng(page, kind, width, height) {
+  const dataUrl = await page.evaluate(([k, w, h]) => {
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const g = c.getContext('2d');
+    g.fillStyle = k === 'flat' ? '#ffffff' : '#f6f6f4';
+    g.fillRect(0, 0, w, h);
+    const body = () => {
+      g.beginPath();
+      g.moveTo(w * 0.36, h * 0.1); g.lineTo(w * 0.2, h * 0.16); g.lineTo(w * 0.04, h * 0.42); g.lineTo(w * 0.17, h * 0.49);
+      g.lineTo(w * 0.26, h * 0.36); g.lineTo(w * 0.26, h * 0.9); g.lineTo(w * 0.74, h * 0.9); g.lineTo(w * 0.74, h * 0.36);
+      g.lineTo(w * 0.83, h * 0.49); g.lineTo(w * 0.96, h * 0.42); g.lineTo(w * 0.8, h * 0.16); g.lineTo(w * 0.64, h * 0.1);
+      g.quadraticCurveTo(w * 0.5, h * 0.19, w * 0.36, h * 0.1);
+      g.closePath();
+    };
+    if (k === 'flat') {
+      g.lineWidth = Math.max(3, w / 220); g.strokeStyle = '#000'; g.lineJoin = 'round';
+      body(); g.stroke();
+      g.setLineDash([10, 8]); g.lineWidth = 2;
+      g.strokeRect(w * 0.26, h * 0.86, w * 0.48, 1);
+      g.strokeRect(w * 0.56, h * 0.3, w * 0.12, h * 0.12);
+    } else {
+      g.fillStyle = '#1d2f5c'; body(); g.fill();
+      g.fillStyle = '#b3202c'; g.fillRect(w * 0.26, h * 0.84, w * 0.48, h * 0.06);
+      g.fillStyle = '#c8ccd2'; g.fillRect(w * 0.56, h * 0.3, w * 0.12, h * 0.12);
+    }
+    return c.toDataURL('image/png');
+  }, [kind, width, height]);
+  return { name: `${kind}.png`, mimeType: 'image/png', buffer: Buffer.from(dataUrl.split(',')[1], 'base64'), dataUrl };
+}
+
+/** Where a handle or marker sits inside its overlay, in CSS pixels, and how big it is to the finger. */
+async function spot(page, id) {
+  await page.waitForSelector(tid(id), { state: 'attached' });
+  return page.$eval(tid(id), (el) => {
+    const box = el.ownerSVGElement.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    return { x: r.left + r.width / 2 - box.left, y: r.top + r.height / 2 - box.top, w: r.width, h: r.height, fx: (r.left + r.width / 2 - box.left) / box.width, fy: (r.top + r.height / 2 - box.top) / box.height };
+  });
+}
+async function dragBy(page, id, dx, dy) {
+  const el = page.locator(tid(id));
+  await el.scrollIntoViewIfNeeded();
+  const b = await el.boundingBox();
+  const cx = b.x + b.width / 2;
+  const cy = b.y + b.height / 2;
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  await page.mouse.move(cx + dx, cy + dy, { steps: 6 });
+  await page.mouse.up();
+}
+const near = (a, b, tol = 1.5) => Math.abs(a - b) <= tol;
+const aiStatus = (page) => page.textContent(tid('ai-status'));
+async function waitStatus(page, wanted) {
+  await page.waitForFunction(([sel, t]) => (document.querySelector(sel)?.textContent || '').includes(t), [tid('ai-status'), wanted])
+    .catch(async () => assert.fail(`ai-status is "${await aiStatus(page).catch(() => '(missing)')}", wanted "${wanted}"`));
+}
+const rowCount = (page) => page.locator('.pom[data-row]').count();
+const lineHandles = (page) => page.locator('[data-testid^="line-"][data-testid$="-a"]').count();
+
+checks.push(
+  { name: 'T4 uploading a flat creates one dimension line per measurement row, none on top of another', async fn(ctx) {
+    const { page, state } = ctx;
+    await installApi(ctx);
+    state.flat = await drawPng(page, 'flat', 900, 1100);
+    await page.setInputFiles(tid('flat-front-upload'), state.flat);
+    await page.waitForSelector(tid('line-A-a'), { state: 'attached' });
+    const rows = await rowCount(page);
+    assert.equal(rows, 6, 'starter rows of a new pack');
+    assert.equal(await lineHandles(page), rows);
+    assert.equal(await page.locator('[data-testid^="line-"][data-testid$="-b"]').count(), rows);
+    const spots = [];
+    for (const letter of 'ABCDEF') spots.push(await spot(page, `line-${letter}-a`), await spot(page, `line-${letter}-b`));
+    for (const s of spots) {
+      assert.ok(s.w >= 28 && s.h >= 28, `handle is ${s.w}x${s.h}, needs 28px or more`);
+      assert.ok(s.fx > 0.02 && s.fx < 0.98 && s.fy > 0.02 && s.fy < 0.98, `handle at ${s.fx},${s.fy} is not inside the image`);
+    }
+    const ys = spots.filter((_, i) => i % 2 === 0).map((s) => Math.round(s.y));
+    assert.equal(new Set(ys).size, rows, `lines stacked on top of each other: ${ys}`);
+    state.lineA = spots[0];
+    await page.waitForFunction((n) => document.querySelectorAll('[data-page="flats"] [data-stage="flat-front"] svg line').length === n, rows);
+  } },
+  { name: 'T4 adding a POM row adds a line; deleting a row removes its line and the rest keep their place', async fn({ page }) {
+    await page.click(tid('add-row'));
+    await page.waitForSelector(tid('line-G-a'), { state: 'attached' });
+    await page.click(tid('add-row'));
+    await page.waitForSelector(tid('line-H-a'), { state: 'attached' });
+    assert.equal(await lineHandles(page), 8);
+    await dragBy(page, 'line-H-a', 30, -45);
+    const h = await spot(page, 'line-H-a');
+    await page.click(tid('delete-row-G'));
+    await page.waitForSelector(tid('line-H-a'), { state: 'detached' });
+    const g = await spot(page, 'line-G-a');
+    assert.ok(near(g.x, h.x) && near(g.y, h.y), `row H became G but its line moved: ${JSON.stringify([h, g])}`);
+    await page.click(tid('delete-row-G'));
+    await page.waitForSelector(tid('line-G-a'), { state: 'detached' });
+    assert.equal(await lineHandles(page), 6);
+    await page.waitForFunction(() => document.querySelectorAll('[data-page="flats"] [data-stage="flat-front"] svg line').length === 6);
+  } },
+  { name: 'T4 dragging line-A-a by 40px moves it, and it is still there after a reload', async fn({ page }) {
+    const before = await spot(page, 'line-A-a');
+    await dragBy(page, 'line-A-a', 40, 25);
+    const after = await spot(page, 'line-A-a');
+    assert.ok(near(after.x, before.x + 40) && near(after.y, before.y + 25), `moved from ${before.x},${before.y} to ${after.x},${after.y}`);
+    await reloadReady(page);
+    const again = await spot(page, 'line-A-a');
+    assert.ok(near(again.x, before.x + 40) && near(again.y, before.y + 25), `after reload at ${again.x},${again.y}`);
+  } },
+  { name: 'T4 print media: lines are on the flats sheet; "Hide lines" removes them from editor and print (screenshots)', async fn({ page, outDir }) {
+    await page.locator('[data-section="flats"]').scrollIntoViewIfNeeded();
+    await page.locator('[data-section="flats"]').screenshot({ path: path.join(outDir, 'task4-line-editor.png') });
+    const inPrint = async () => {
+      await page.emulateMedia({ media: 'print' });
+      try {
+        return {
+          lines: await page.locator('[data-page="flats"] svg line').evaluateAll((els) => els.filter((e) => e.getBoundingClientRect().width > 0 && getComputedStyle(e).visibility !== 'hidden').length),
+          letters: (await page.locator('[data-page="flats"] svg text').allTextContents()).join(''),
+        };
+      } finally {
+        await page.emulateMedia({ media: null });
+      }
+    };
+    assert.deepEqual(await inPrint(), { lines: 6, letters: 'ABCDEF' });
+    await page.emulateMedia({ media: 'print' });
+    await page.locator('.sheet[data-page="flats"]').screenshot({ path: path.join(outDir, 'task4-flats-sheet.png') });
+    await page.emulateMedia({ media: null });
+
+    await page.click(tid('lines-hide'));
+    await page.waitForSelector(tid('line-A-a'), { state: 'detached' });
+    await page.waitForFunction(() => document.querySelectorAll('[data-page="flats"] svg line').length === 0);
+    assert.deepEqual(await inPrint(), { lines: 0, letters: '' });
+    assert.equal(await page.getAttribute(tid('lines-hide'), 'aria-pressed'), 'true');
+    await page.click(tid('lines-hide'));
+    await page.waitForSelector(tid('line-A-a'), { state: 'attached' });
+    await page.waitForFunction(() => document.querySelectorAll('[data-page="flats"] svg line').length === 6);
+  } },
+  { name: 'T4 lines-reset asks first, then puts the lines back where they started', async fn({ page, state }) {
+    const asked = nextDialog(page);
+    await page.click(tid('lines-reset'));
+    assert.match(await asked, /starting position/i);
+    await page.waitForFunction(([sel, x]) => {
+      const el = document.querySelector(sel);
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      return Math.abs(r.left + r.width / 2 - el.ownerSVGElement.getBoundingClientRect().left - x) < 1.5;
+    }, [tid('line-A-a'), state.lineA.x]);
+  } },
+  { name: 'T4 markers: a click on the photo adds the next number, tied to its construction line (screenshot)', async fn({ page, state, outDir }) {
+    state.photo = await drawPng(page, 'photo', 900, 1100);
+    await page.setInputFiles(tid('photo-front'), state.photo);
+    await page.fill(tid('construction'), 'Twin needle topstitch at shoulder\nBartack pocket corners\nCoverstitch hem');
+    await page.waitForSelector(tid('markers-stage'));
+    const stage = page.locator(tid('markers-stage'));
+    await stage.scrollIntoViewIfNeeded();
+    const box = await stage.boundingBox();
+    await stage.click({ position: { x: box.width * 0.3, y: box.height * 0.2 } });
+    await page.waitForSelector('[data-page="construction"] [data-marker="1"]', { state: 'attached' });
+    await stage.click({ position: { x: box.width * 0.62, y: box.height * 0.36 } });
+    await stage.click({ position: { x: box.width * 0.5, y: box.height * 0.87 } });
+    await page.waitForSelector('[data-page="construction"] [data-marker="3"]', { state: 'attached' });
+    assert.equal(await page.locator('[data-page="construction"] [data-marker]').count(), 3);
+    const one = await spot(page, 'marker-front-1');
+    assert.ok(near(one.fx, 0.3, 0.02) && near(one.fy, 0.2, 0.02), `marker 1 at ${one.fx},${one.fy}`);
+    assert.ok(one.w >= 28 && one.h >= 28, `marker is ${one.w}x${one.h}`);
+    // dragging moves it; it does not add another
+    await dragBy(page, 'marker-front-1', 24, 30);
+    const moved = await spot(page, 'marker-front-1');
+    assert.ok(near(moved.x, one.x + 24) && near(moved.y, one.y + 30), `dragged to ${moved.x},${moved.y}`);
+    assert.equal(await page.locator('[data-testid^="marker-front-"]').count(), 3);
+    const listed = await page.locator('[data-page="construction"] [data-point]').evaluateAll((els) => els.map((e) => e.textContent.replace(/\s+/g, ' ').trim()));
+    assert.deepEqual(listed, ['1 Twin needle topstitch at shoulder', '2 Bartack pocket corners', '3 Coverstitch hem']);
+    await page.emulateMedia({ media: 'print' });
+    await page.locator('.sheet[data-page="construction"]').screenshot({ path: path.join(outDir, 'task4-construction-sheet.png') });
+    await page.emulateMedia({ media: null });
+  } },
+  { name: 'T4 markers: double-click removes one; the rest renumber and keep their own text', async fn({ page }) {
+    const three = await spot(page, 'marker-front-3');
+    await page.locator(tid('marker-front-2')).dblclick();
+    await page.waitForSelector(tid('marker-front-3'), { state: 'detached' });
+    assert.equal(await page.locator('[data-testid^="marker-front-"]').count(), 2);
+    const two = await spot(page, 'marker-front-2');
+    assert.ok(near(two.x, three.x) && near(two.y, three.y), 'marker 3 became marker 2 where it was');
+    await expectValue(page, 'construction', 'Twin needle topstitch at shoulder\nCoverstitch hem\nBartack pocket corners');
+    await page.waitForFunction(() => document.querySelectorAll('[data-page="construction"] [data-marker]').length === 2);
+  } },
+  { name: 'T4 with no AI on the server the AI buttons are disabled and say why', async fn({ page }) {
+    for (const id of ['flat-front-generate', 'flat-back-generate', 'auto-details', 'auto-points', 'finder-open']) {
+      assert.equal(await page.isDisabled(tid(id)), true, `${id} should be disabled`);
+    }
+    assert.equal(await page.isDisabled(tid('auto-colours')), false, 'colour detection needs no AI');
+    await waitStatus(page, 'AI is not set up on this server.');
+    assert.equal(await page.locator(tid('passcode')).count(), 0);
+  } },
+  { name: 'T4 a server that blocks AI for want of a passcode shows that reason', async fn({ page, state }) {
+    state.api.config = () => ({ json: { ai: false, passcodeRequired: false, flatCostNote: COST_NOTE, aiBlockedReason: 'Set a passcode on the server before using AI.' } });
+    await reloadReady(page);
+    await waitStatus(page, 'Set a passcode on the server before using AI.');
+    assert.ok(!(await aiStatus(page)).includes('AI is not set up'));
+    assert.equal(await page.isDisabled(tid('flat-front-generate')), true);
+    assert.equal(await page.isDisabled(tid('auto-details')), true);
+  } },
+  { name: 'T4 declining the "sends the photo" notice makes no request', async fn({ page, state }) {
+    state.api.config = () => ({ json: AI_ON });
+    await reloadReady(page);
+    await page.waitForFunction((sel) => document.querySelector(sel) && !document.querySelector(sel).disabled, tid('auto-details'));
+    const asked = nextDialog(page, false);
+    await page.click(tid('auto-details'));
+    assert.equal(await asked, SEND_NOTICE);
+    await page.waitForTimeout(400);
+    assert.deepEqual(state.calls, []);
+    assert.equal(await page.inputValue(tid('garment-type')), 'not set');
+  } },
+  { name: 'T4 an AI failure shows the server\'s words in ai-status and changes nothing', async fn({ page, state, errors }) {
+    const from = errors.length;
+    state.api.analyze = () => ({ status: 502, json: { error: 'The AI account is out of credits.' } });
+    const materials = await page.inputValue(tid('materials'));
+    const asked = nextDialog(page, true);
+    await page.click(tid('auto-details'));
+    assert.equal(await asked, SEND_NOTICE);
+    await waitStatus(page, 'The AI account is out of credits.');
+    assert.equal(callsTo(state, 'analyze'), 1);
+    assert.match(state.calls[0].body.image, /^data:image\/(png|jpeg);base64,/);
+    assert.equal(await page.inputValue(tid('materials')), materials);
+    assert.equal(await page.inputValue(tid('garment-type')), 'not set');
+    assert.equal(await page.locator('[data-testid^="detail-"][data-testid$="-label"]').count(), 0);
+    assert.equal(await page.locator(tid('passcode')).count(), 0, 'no passcode field until one is asked for');
+    forgive(errors, from, /status of 502/);
+  } },
+  { name: 'T4 "Passcode required." reveals the passcode field; the retry sends it and auto-details fills the pack as text, never as markup', async fn({ page, state, errors }) {
+    const from = errors.length;
+    state.api.analyze = ({ headers }) => (headers['x-techpack-passcode'] !== 'letmein'
+      ? { status: 401, json: { error: 'Passcode required.' } }
+      : { json: {
+        garmentType: 'jacket',
+        materials: ['Shell: midweight nylon', XSS],
+        construction: ['Flat-felled side seams', '<script>window.__xss=2</script>'],
+        details: [{ label: 'Chest pocket', box: { x: 0.54, y: 0.28, w: 0.16, h: 0.16 } }, { label: '<b>Hem band</b>', box: { x: 0.24, y: 0.8, w: 0.52, h: 0.12 } }],
+        colours: [{ category: 'main body', description: 'navy' }],
+      } });
+    await page.fill(tid('materials'), 'Lining: mesh');
+    await page.click(tid('auto-details')); // the notice was accepted once already this session
+    await waitStatus(page, 'Passcode required.');
+    await page.waitForSelector(tid('passcode'));
+    assert.equal(await page.inputValue(tid('garment-type')), 'not set');
+    await page.fill(tid('passcode'), 'letmein');
+    await page.click(tid('auto-details'));
+    await page.waitForFunction((sel) => document.querySelectorAll(sel).length === 2, '[data-testid^="detail-"][data-testid$="-label"]');
+    assert.equal(await page.inputValue(tid('garment-type')), 'jacket');
+    assert.equal(await page.inputValue(tid('materials')), `Lining: mesh\n${AI_SEPARATOR}\nShell: midweight nylon\n${XSS}`);
+    const construction = await page.inputValue(tid('construction'));
+    assert.ok(construction.endsWith(`${AI_SEPARATOR}\nFlat-felled side seams\n<script>window.__xss=2</script>`), construction);
+    assert.match(await page.inputValue(tid('detail-0-label')), /Chest pocket.*estimate/);
+    assert.match(await aiStatus(page), /estimate/i);
+    // detail tiles are cut from the real photo: the first one is the pale grey pocket, not a drawing
+    await page.waitForFunction(() => document.querySelectorAll('[data-page="materials"] .doc-tile img').length === 2
+      && [...document.querySelectorAll('[data-page="materials"] .doc-tile img')].every((i) => i.complete && i.naturalWidth > 0));
+    const tile = await page.$eval('[data-page="materials"] .doc-tile img', (img) => {
+      const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+      const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+      return { w: img.naturalWidth, h: img.naturalHeight, mid: [...g.getImageData(c.width >> 1, c.height >> 1, 1, 1).data].slice(0, 3) };
+    });
+    assert.ok(Math.abs(tile.w / tile.h - (0.16 * 900) / (0.16 * 1100)) < 0.05, `tile is ${tile.w}x${tile.h}`);
+    assert.ok(tile.mid.every((v, i) => Math.abs(v - [200, 204, 210][i]) < 14), `tile centre is rgb(${tile.mid})`);
+    // AI text is on the page as text
+    await page.waitForFunction((t) => document.querySelector('[data-page="materials"]').textContent.includes(t), XSS);
+    await page.waitForTimeout(150);
+    assert.equal(await page.evaluate(() => window.__xss), undefined);
+    assert.equal(await page.locator('img[src="x"], .sheet script, .form-col script, .sheet b').count(), 0);
+    assert.equal(state.calls.at(-1).headers['x-techpack-passcode'], 'letmein');
+    assert.equal(state.calls.at(-1).body.garmentType ?? 'not set', 'not set');
+    // the measurement table followed the new garment type (nothing had been typed into it), and so did the lines
+    assert.equal(await rowCount(page), 10);
+    assert.equal(await lineHandles(page), 10);
+    assert.equal(await page.inputValue(tid('row-D-name')), 'CHEST WIDTH');
+    forgive(errors, from, /status of 401/);
+  } },
+  { name: 'T4 a flat the AI could not draw shows the reason and leaves the slot empty', async fn({ page, state }) {
+    await page.setInputFiles(tid('photo-back'), state.photo);
+    await page.waitForFunction(() => document.querySelector('[data-page="cover"] img[data-photo="back"]')?.naturalWidth > 0);
+    state.api.flat = () => ({ json: { taskId: 'task_fail_1' } });
+    state.api.task = () => ({ json: { state: 'fail', error: 'The drawing was refused by the image model.' } });
+    const asked = nextDialog(page, true);
+    await page.click(tid('flat-back-generate'));
+    assert.equal(await asked, `Generating a flat uses paid AI credits (${COST_NOTE}). Continue?`);
+    await waitStatus(page, 'The drawing was refused by the image model.');
+    const sent = state.calls.find((c) => c.name === 'flat');
+    assert.equal(sent.body.view, 'back');
+    assert.equal(sent.body.garmentType, 'jacket');
+    assert.equal(sent.headers['x-techpack-passcode'], 'letmein');
+    assert.equal(state.calls.find((c) => c.name === 'task').query.id, 'task_fail_1');
+    assert.equal(await page.locator('[data-page="flats"] img[data-flat="back"]').count(), 0);
+    assert.equal(await page.locator(tid('flat-back-upload-remove')).count(), 0);
+  } },
+  { name: 'T4 declining the cost notice starts no flat', async fn({ page, state }) {
+    const flats = callsTo(state, 'flat');
+    const asked = nextDialog(page, false);
+    await page.click(tid('flat-back-generate'));
+    assert.match(await asked, /paid AI credits/);
+    await page.waitForTimeout(300);
+    assert.equal(callsTo(state, 'flat'), flats);
+  } },
+  { name: 'T4 polling for a flat stops when another pack is opened', async fn({ page, state }) {
+    state.api.flat = () => ({ json: { taskId: 'task_wait_1' } });
+    state.api.task = () => ({ json: { state: 'waiting' } });
+    const polls = () => state.calls.filter((c) => c.name === 'task' && c.query.id === 'task_wait_1').length;
+    const asked = nextDialog(page, true);
+    await page.click(tid('flat-back-generate'));
+    await asked;
+    await waitStatus(page, 'back flat');
+    const started = Date.now();
+    while (polls() < 1 && Date.now() - started < 6000) await page.waitForTimeout(100);
+    assert.ok(polls() >= 1, 'the page polled /api/task');
+    await page.click(tid('new-pack'));
+    await expectValue(page, 'field-styleName', '');
+    const seen = polls();
+    await page.waitForTimeout(3600);
+    assert.equal(polls(), seen, 'no more polls after leaving the pack');
+    // back to the first pack; the abandoned drawing was not put anywhere
+    const closing = nextDialog(page, true);
+    await page.click(tid('delete-pack'));
+    await closing;
+    await page.waitForFunction((sel) => document.querySelectorAll(`${sel} option`).length === 1, tid('pack-select'));
+    assert.equal(await page.inputValue(tid('garment-type')), 'jacket');
+    assert.equal(await page.locator('[data-page="flats"] img[data-flat="back"]').count(), 0);
+  } },
+  { name: 'T4 flat-back-generate puts the drawing in the back flat slot, with its own lines', async fn({ page, state }) {
+    let asked = 0;
+    state.api.flat = () => ({ json: { taskId: 'task_ok_1' } });
+    state.api.task = ({ query }) => {
+      if (query.id !== 'task_ok_1') return { json: { state: 'waiting' } };
+      asked += 1;
+      return { json: asked < 2 ? { state: 'waiting' } : { state: 'success', imageDataUrl: state.flat.dataUrl } };
+    };
+    const confirm = nextDialog(page, true);
+    await page.click(tid('flat-back-generate'));
+    await confirm;
+    await page.waitForFunction(() => document.querySelector('[data-page="flats"] img[data-flat="back"]')?.naturalWidth > 0, null, { timeout: 15000 });
+    assert.equal(asked, 2);
+    assert.match(await aiStatus(page), /back flat/i);
+    await page.click(tid('lines-tab-back'));
+    await page.waitForSelector(tid('line-A-a'), { state: 'attached' });
+    assert.equal(await lineHandles(page), 10);
+    assert.equal(await page.getAttribute(tid('lines-tab-back'), 'aria-pressed'), 'true');
+    await page.waitForFunction(() => document.querySelectorAll('[data-page="flats"] [data-stage="flat-back"] svg line').length === 10);
+    await page.click(tid('lines-tab-front'));
+    await page.waitForFunction((sel) => document.querySelector(sel)?.getAttribute('aria-pressed') === 'true', tid('lines-tab-front'));
+  } },
+  { name: 'T4 auto-colours fills a colourway from the front photo without calling the server (screenshot)', async fn({ page, state, outDir }) {
+    const calls = state.calls.length;
+    assert.equal(await page.locator(tid('colourway-0-name')).count(), 0);
+    await page.click(tid('auto-colours'));
+    await page.waitForSelector(tid('colour-0-0-code'));
+    await expectValue(page, 'colourway-0-name', 'Colourway 1');
+    const n = await page.locator('[data-testid^="colour-0-"][data-testid$="-code"]').count();
+    assert.ok(n >= 2 && n <= 4, `${n} colour rows`);
+    for (let j = 0; j < n; j++) {
+      assert.match(await page.inputValue(tid(`colour-0-${j}-code`)), /\S approx\.$/);
+      assert.match(await page.inputValue(tid(`colour-0-${j}-hex`)), /^#[0-9a-f]{6}$/);
+    }
+    assert.equal(await page.inputValue(tid('colour-0-0-category')), 'Main body');
+    assert.match(await page.inputValue(tid('colour-0-0-code')), /^CZ-(NAVY|BLUE|INDIGO|MIDNIGHT)/, 'the navy body is the main colour');
+    assert.equal(state.calls.length, calls, 'colour detection made a server call');
+    await page.waitForFunction(() => /approx\./.test(document.querySelector('[data-page="colours"] tbody')?.textContent || ''));
+    await page.locator('[data-section="colours"]').scrollIntoViewIfNeeded();
+    await page.locator('[data-section="colours"]').screenshot({ path: path.join(outDir, 'task4-colours.png') });
+  } },
+  { name: 'T4 measurement finder: results are reviewed old to new, then imported into the chosen size and graded (screenshot)', async fn({ page, state, outDir }) {
+    state.api.measure = () => ({ json: {
+      measurements: [
+        { name: 'Chest Width', cm: 54, how: 'Straight across, 2.5 cm below the armhole' },
+        { name: 'Hood depth', cm: 35, how: 'Top of hood to neck seam' },
+        { name: 'Body length', cm: 68.5, how: '<i>High point shoulder</i> to hem' },
+      ],
+      notes: 'Arms are raised, so sleeve length is less certain.',
+    } });
+    await page.fill(tid('cell-D-M'), '52');
+    await page.fill(tid('cell-C-L'), '70');
+    await page.click(tid('finder-open'));
+    await page.waitForSelector(tid('finder-run'));
+    await page.click(tid('finder-run'));
+    await waitStatus(page, 'photo');
+    assert.equal(callsTo(state, 'measure'), 0, 'nothing is sent without a photo');
+    await page.setInputFiles(tid('finder-photo'), state.photo);
+    await page.fill(tid('finder-name'), 'Orbit shell jacket');
+    await page.fill(tid('finder-height'), '178');
+    await page.selectOption(tid('finder-size'), 'M');
+    await page.click(tid('finder-run'));
+    await page.waitForSelector(tid('finder-import'));
+    const sent = state.calls.find((c) => c.name === 'measure').body;
+    assert.deepEqual([sent.itemName, String(sent.modelHeight), sent.garmentType], ['Orbit shell jacket', '178', 'jacket']);
+    const review = (await page.textContent(tid('finder-results'))).replace(/\s+/g, ' ');
+    for (const part of ['Chest Width', 'D CHEST WIDTH', '52 → 54', 'Straight across, 2.5 cm below the armhole', 'Hood depth', 'approx.', '<i>High point shoulder</i> to hem', 'pattern maker', 'Arms are raised']) {
+      assert.ok(review.includes(part), `review is missing "${part}": ${review}`);
+    }
+    assert.equal(await page.isChecked(tid('finder-add-0')), false, 'a new row is only added when asked for');
+    await page.screenshot({ path: path.join(outDir, 'task4-finder.png') });
+    await page.click(tid('finder-import'));
+    await page.waitForSelector(tid('finder-run'), { state: 'hidden' });
+    await expectValue(page, 'cell-D-M', '54');
+    await expectValue(page, 'cell-D-L', '56.5');
+    await expectValue(page, 'cell-D-S', '51.5');
+    await expectValue(page, 'cell-C-M', '68.5');
+    await expectValue(page, 'cell-C-L', '70'); // typed by hand: kept
+    await expectValue(page, 'cell-C-XL', '72');
+    assert.equal(await rowCount(page), 10, 'the unmatched measurement was not added');
+    assert.ok(await page.$eval(tid('cell-D-M'), (el) => el.closest('.cell').classList.contains('is-manual')));
+    await page.waitForFunction(() => document.querySelector('[data-page="pom"]').textContent.includes('56.5'));
+  } },
+  { name: 'T4 measurement finder: a ticked unmatched measurement becomes a new row with its own line', async fn({ page }) {
+    await page.click(tid('finder-open'));
+    await page.setInputFiles(tid('finder-photo'), { name: 'model.png', mimeType: 'image/png', buffer: makePng(600, 900, [90, 90, 96]) });
+    await page.fill(tid('finder-name'), 'Orbit shell jacket');
+    await page.fill(tid('finder-height'), '178');
+    await page.click(tid('finder-run'));
+    await page.waitForSelector(tid('finder-import'));
+    await page.check(tid('finder-add-0'));
+    await page.uncheck(tid('finder-use-0'));
+    await page.click(tid('finder-import'));
+    await page.waitForSelector(tid('row-K-name'));
+    await expectValue(page, 'row-K-name', 'HOOD DEPTH');
+    await expectValue(page, 'cell-K-M', '35');
+    await expectValue(page, 'cell-K-L', '');
+    await expectValue(page, 'cell-D-M', '54');
+    assert.equal(await lineHandles(page), 11);
+  } },
+  { name: 'T4 auto-points proposes markers with their text, numbered on from the existing points', async fn({ page, state }) {
+    state.api.points = () => ({ json: { points: [
+      { n: 1, x: 0.5, y: 0.14, text: 'Neck binding, single needle' },
+      { n: 2, x: 0.9, y: 0.42, text: 'Cuff: <u>coverstitch</u>' },
+    ] } });
+    const before = (await page.inputValue(tid('construction'))).split('\n');
+    await page.click(tid('auto-points'));
+    await page.waitForSelector(tid('marker-front-7'), { state: 'attached' });
+    const sent = state.calls.find((c) => c.name === 'points').body;
+    assert.equal(sent.view, 'front');
+    const after = (await page.inputValue(tid('construction'))).split('\n');
+    assert.deepEqual(after, [...before, 'Neck binding, single needle', 'Cuff: <u>coverstitch</u>']);
+    const at = await spot(page, 'marker-front-7');
+    assert.ok(near(at.fx, 0.9, 0.02) && near(at.fy, 0.42, 0.02), `marker 7 at ${at.fx},${at.fy}`);
+    const listed = await page.locator('[data-page="construction"] [data-point]').evaluateAll((els) => els.map((e) => e.textContent.replace(/\s+/g, ' ').trim()));
+    assert.deepEqual(listed.slice(5), ['6 Neck binding, single needle', '7 Cuff: <u>coverstitch</u>']);
+    assert.match(await aiStatus(page), /estimate/i);
+    assert.equal(await page.locator('.sheet u').count(), 0);
+  } },
+  { name: 'T4 phone 390px: a handle can be dragged by touch, and nothing overflows sideways (screenshot)', async fn({ browser, baseUrl, state, outDir }) {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+    const phone = await context.newPage();
+    const problems = [];
+    phone.on('pageerror', (e) => problems.push(e.message));
+    try {
+      await phone.route(/fonts\.(googleapis|gstatic)\.com/, (route) => route.fulfill({ status: 200, contentType: 'text/css', body: '' }));
+      await phone.goto(baseUrl, { waitUntil: 'load' });
+      await phone.waitForSelector('body[data-ready="true"]');
+      await phone.setInputFiles(tid('flat-front-upload'), state.flat);
+      await phone.waitForSelector(tid('line-C-b'), { state: 'attached' });
+      await phone.locator(tid('line-C-b')).scrollIntoViewIfNeeded();
+      const before = await spot(phone, 'line-C-b');
+      assert.ok(before.w >= 28 && before.h >= 28, `touch target is ${before.w}x${before.h}`);
+      const b = await phone.locator(tid('line-C-b')).boundingBox();
+      const x = b.x + b.width / 2;
+      const y = b.y + b.height / 2;
+      const scrolled = await phone.evaluate(() => window.scrollY);
+      const cdp = await context.newCDPSession(phone);
+      const touch = (type, points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([px, py]) => ({ x: px, y: py, id: 1 })) });
+      await touch('touchStart', [[x, y]]);
+      for (let i = 1; i <= 8; i++) await touch('touchMove', [[x - i * 5, y + i * 10]]);
+      await touch('touchEnd', []);
+      await phone.waitForTimeout(150);
+      const after = await spot(phone, 'line-C-b');
+      assert.ok(near(after.x, before.x - 40, 2.5) && near(after.y, before.y + 80, 2.5), `touch drag moved the handle from ${before.x},${before.y} to ${after.x},${after.y}`);
+      assert.ok(Math.abs((await phone.evaluate(() => window.scrollY)) - scrolled) < 2, 'the page scrolled instead of the handle moving');
+      const over = await phone.evaluate(() => ({ sw: document.documentElement.scrollWidth, vw: document.documentElement.clientWidth }));
+      assert.ok(over.sw <= over.vw + 1, `page scrolls sideways: ${over.sw} > ${over.vw}`);
+      await phone.screenshot({ path: path.join(outDir, 'task4-phone-lines.png') });
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } },
+);
+
+checks.push({ name: 'no console or page errors during the run', async fn({ errors }) {
+  assert.deepEqual(errors, []);
+} });
 
 export async function run({ baseUrl, outDir }) {
   const browser = await chromium.launch();
