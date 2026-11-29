@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ChoZen Tech Pack Studio</title>
+  <link rel="icon" href="data:,">
+  <!-- Optional web fonts. The page is designed to read correctly with the system fallbacks if these do not load. -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Exo+2:wght@400;500;600;700&family=Orbitron:wght@500;700&display=swap">
+  <link rel="stylesheet" href="styles/app.css">
+  <link rel="stylesheet" href="styles/print.css">
+  <!-- Printed page size; rewritten by the Paper button. -->
+  <style id="page-size">@page { size: A4 landscape; margin: 10mm; }</style>
+</head>
+<body data-paper="A4">
+  <header class="bar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <h1>ChoZen Tech Pack Studio</h1>
+      <span class="save" data-testid="save-status" role="status"></span>
+    </div>
+
+    <div class="bar-group">
+      <label class="bar-label" for="pack-select">Pack</label>
+      <select id="pack-select" class="input" data-testid="pack-select"></select>
+      <button type="button" class="btn" data-testid="new-pack">New</button>
+      <button type="button" class="btn btn-quiet" data-testid="delete-pack">Delete</button>
+    </div>
+
+    <div class="bar-group">
+      <label class="btn file-btn"><span>Import</span><input type="file" class="file-input" data-testid="import-pack" accept=".json,application/json"></label>
+      <button type="button" class="btn" data-testid="export-pack">Export pack</button>
+      <button type="button" class="btn" data-testid="export-csv">Export measurements CSV</button>
+    </div>
+
+    <div class="bar-group bar-end">
+      <button type="button" class="btn" data-testid="paper-toggle" aria-pressed="false" title="Switch the printed page between A4 and US Letter">Paper: A4</button>
+      <!-- Place for the print scope selector (tech pack, purchase order or both). -->
+      <span class="feature-slot" data-slot="print-scope"></span>
+      <button type="button" class="btn btn-primary" data-testid="print">Print / Save as PDF</button>
+      <button type="button" class="btn btn-danger" data-testid="reset">Reset</button>
+    </div>
+  </header>
+  <div class="chrome-rule" aria-hidden="true"></div>
+  <div class="notice" id="notice" data-testid="notice" role="status" aria-live="polite" hidden></div>
+  <noscript><p class="notice">ChoZen Tech Pack Studio needs JavaScript switched on.</p></noscript>
+
+  <main class="work">
+    <div class="form-col" id="form" aria-label="Tech pack form"></div>
+    <div class="preview-col" aria-label="Print preview">
+      <div id="preview" data-testid="preview"></div>
+    </div>
+  </main>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

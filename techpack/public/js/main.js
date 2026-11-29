@@ -97,7 +97,8 @@ export const app = {
   update(mutator, { bump = true, sections = [] } = {}) {
     let next = clone(app.pack);
     const returned = mutator(next);
-    if (returned && typeof returned === 'object') next = returned;
+    // Only a whole pack counts as a replacement: `(p) => p.rows = [...]` returns an array by accident.
+    if (returned && typeof returned === 'object' && !Array.isArray(returned) && 'header' in returned && 'rows' in returned) next = returned;
     next.id = app.pack.id;
     if (bump && issuedAgainstCurrent(next)) next = bumpRevision(next);
     setPack(next);
@@ -192,7 +193,9 @@ async function importFile(file) {
   try {
     pack = parsePack(await file.text());
   } catch (err) {
-    app.notify(err?.message === 'Not a ChoZen tech pack file' ? 'Not a ChoZen tech pack file. Nothing was changed.' : 'That file could not be read. Nothing was changed.');
+    // parsePack explains itself in plain words ("Not a ChoZen tech pack file", or a file from a newer version).
+    const why = err instanceof Error && err.message ? err.message.replace(/\.$/, '') : 'That file could not be read';
+    app.notify(`${why}. Nothing was changed.`);
     return;
   }
   const existing = app.packs.find((p) => p.id === pack.id);

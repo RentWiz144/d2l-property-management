@@ -90,6 +90,13 @@ export const checks = [
     await expectValue(page, 'cell-A-L', '48');
     await page.waitForFunction(() => document.querySelector('[data-page="pom"]')?.textContent.includes('48'));
   } },
+  { name: 'grading a row with no base value says so and fills nothing', async fn({ page }) {
+    await page.click(tid('grade-B'));
+    await page.waitForFunction((sel) => /Row B: type the base size \(M\)/.test(document.querySelector(sel)?.textContent || ''), tid('notice'));
+    await expectValue(page, 'cell-B-L', '');
+    assert.equal(await page.locator(tid('step-A-XS')).count(), 0, 'the first size has no step');
+    assert.equal(await page.locator(tid('step-A-M')).count(), 1, 'the base size has a step from the size before it');
+  } },
   { name: 'unit toggle shows 46 cm as 18.11 in, and 46 again in cm', async fn({ page }) {
     await page.click(tid('unit-toggle'));
     await expectValue(page, 'cell-A-M', '18.11');
@@ -121,11 +128,14 @@ export const checks = [
   } },
   { name: 'export measurements CSV downloads the table', async fn({ page }) {
     const { text, name } = await downloadText(page, 'export-csv');
-    const lines = text.split('\r\n');
+    // The file may open with a byte-order mark so spreadsheet programs read it as UTF-8.
+    const lines = text.replace(/^\uFEFF/, '').split('\r\n');
     assert.ok(lines[0].startsWith('POM,Measurement (cm)'), lines[0]);
     assert.equal(lines[0], 'POM,Measurement (cm),Tol +/-,S,M,L');
     assert.ok(lines[1].startsWith('A,SHOULDER,'), lines[1]);
-    assert.ok(lines[1].endsWith(',46,48'), lines[1]);
+    const cells = lines[1].split(',');
+    assert.equal(cells.length, 6, lines[1]);
+    assert.deepEqual(cells.slice(4).map(Number), [46, 48], lines[1]);
     assert.match(name, /\.csv$/);
   } },
   { name: 'reload keeps the pack', async fn({ page }) {
@@ -181,7 +191,12 @@ export const checks = [
       && document.querySelector('[data-page="artworks"]')?.textContent.includes('Chest logo'));
   } },
   { name: 'screen view at 1500x1000 (screenshot)', async fn({ page, outDir }) {
-    await page.evaluate(() => { document.activeElement?.blur(); window.scrollTo(0, 0); });
+    await page.evaluate(() => { document.activeElement?.blur(); window.scrollTo(0, 0); document.getElementById('form').scrollTop = 0; });
+    await page.screenshot({ path: path.join(outDir, 'screen-1500x1000-measurements.png'), clip: { x: 0, y: 0, width: 1500, height: 1000 } }).catch(() => {});
+    await page.locator('[data-section="measurements"]').scrollIntoViewIfNeeded();
+    await page.evaluate(() => { const f = document.getElementById('form'); f.scrollTop = document.querySelector('[data-section="measurements"]').offsetTop - f.offsetTop; document.querySelector('.preview-col').scrollTop = 1500; });
+    await page.screenshot({ path: path.join(outDir, 'screen-1500x1000-measurements.png') });
+    await page.evaluate(() => { document.getElementById('form').scrollTop = 0; document.querySelector('.preview-col').scrollTop = 0; });
     await page.screenshot({ path: path.join(outDir, 'screen-1500x1000.png') });
     const preview = await page.locator(tid('preview')).boundingBox();
     const form = await page.locator(tid('field-styleName')).boundingBox();
@@ -242,8 +257,10 @@ export const checks = [
     await page.press(tid('field-sizeRange'), 'Tab');
     await page.waitForFunction((sel) => document.querySelectorAll(sel).length === 0, tid('cell-A-M'));
     assert.ok(['S', 'L'].includes(await value(page, 'base-size')), `base is ${await value(page, 'base-size')}`);
+    // Base is now S (44.5 from the first grading); the step to L is still 2.
     await page.click(tid('grade-A'));
-    await expectValue(page, 'cell-A-L', '48');
+    await expectValue(page, 'cell-A-L', '46.5');
+    assert.ok(!(await page.textContent('[data-page="pom"]')).includes('NaN'));
     assert.deepEqual(errors.slice(before), []);
   } },
   { name: 'reset asks first; cancelling keeps the pack, accepting clears it', async fn({ page }) {

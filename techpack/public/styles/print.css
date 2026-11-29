@@ -1,0 +1,125 @@
+/* ChoZen Tech Pack Studio: the sheets. Plain white documents a factory reads: black text,
+   thin rules, roomy table cells. These rules style the on-screen preview too; the block at
+   the end is what changes when the page is actually printed. */
+
+body { --page-w: 297mm; --page-h: 210mm; }
+body[data-paper="Letter"] { --page-w: 279.4mm; --page-h: 215.9mm; }
+
+.sheet {
+  display: flex;
+  box-sizing: border-box;
+  width: var(--page-w);
+  min-height: var(--page-h);
+  padding: 10mm;
+  background: #fff;
+  color: #000;
+  font: 9.5pt/1.35 "Helvetica Neue", Helvetica, Arial, sans-serif;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.sheet * { box-sizing: border-box; }
+.sheet h1, .sheet h2, .sheet p, .sheet figure, .sheet dl, .sheet dd, .sheet ul, .sheet ol { margin: 0; }
+.sheet img { display: block; }
+.sheet-in { flex: 1; display: flex; flex-direction: column; gap: 5mm; min-width: 0; }
+.sheet-body { flex: 1; display: flex; flex-direction: column; gap: 4mm; min-width: 0; }
+
+/* header block, top and bottom of every sheet but the cover */
+.hb { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.hb td { border: 0.2mm solid #000; padding: 1.3mm 2.2mm; vertical-align: top; }
+.hb-label { display: block; font-size: 6.5pt; letter-spacing: 0.06em; text-transform: uppercase; color: #333; }
+.hb-value { display: block; font-size: 9pt; font-weight: 700; min-height: 1.3em; }
+.hb-title .hb-value { text-transform: uppercase; letter-spacing: 0.04em; }
+
+.doc-h { font-size: 10pt; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; padding-bottom: 1mm; border-bottom: 0.2mm solid #000; margin-bottom: 2.5mm !important; }
+.doc-none { color: #444; font-style: italic; }
+.doc-foot { font-size: 7.5pt; color: #333; }
+.doc-warning { align-self: flex-start; font-weight: 700; padding: 2mm 3mm; border: 0.4mm solid #000; }
+.doc-box {
+  display: grid; place-items: center;
+  min-height: 60mm;
+  border: 0.2mm dashed #555;
+  color: #444;
+  font-size: 8pt; letter-spacing: 0.08em; text-transform: uppercase;
+}
+.sheet figcaption { margin-top: 2mm; font-size: 8pt; letter-spacing: 0.08em; text-transform: uppercase; text-align: center; }
+
+.doc-table { width: 100%; border-collapse: collapse; }
+.doc-table th, .doc-table td { border: 0.2mm solid #000; padding: 1.8mm 3mm; text-align: left; vertical-align: middle; }
+.doc-table th { font-size: 8pt; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; border-bottom-width: 0.5mm; }
+.doc-table .col-num { text-align: center; font-variant-numeric: tabular-nums; }
+.doc-table .col-letter { width: 16mm; text-align: center; font-weight: 700; white-space: nowrap; }
+.pom-table .col-tol { width: 22mm; }
+.doc-table .col-swatch { width: 26mm; text-align: center; }
+.doc-table .is-base { font-weight: 700; }
+.pom-table .col-name { width: 26%; }
+.doc-table.is-tight th, .doc-table.is-tight td { padding-top: 1mm; padding-bottom: 1mm; }
+
+.doc-list { padding-left: 5mm; display: grid; gap: 1.6mm; }
+.doc-list li.is-note { list-style: none; margin-left: 3mm; font-style: italic; }
+.doc-list li.is-note::before { content: "Note: "; font-weight: 700; font-style: normal; }
+.doc-numbered { padding-left: 7mm; }
+.doc-numbered li::marker { font-weight: 700; }
+
+.split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8mm; align-items: start; }
+.split-one { grid-template-columns: minmax(0, 1fr); }
+.two-up { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8mm; align-items: start; }
+.stage-wrap { text-align: center; min-width: 0; }
+.stage { position: relative; display: inline-block; max-width: 100%; line-height: 0; vertical-align: top; }
+.stage img { max-width: 100%; max-height: 118mm; }
+.two-up-small { gap: 4mm; }
+.two-up-small .stage img { max-height: 105mm; }
+.two-up-small .doc-box { min-height: 40mm; }
+
+.doc-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4mm; }
+.doc-tile img { width: 100%; height: 34mm; object-fit: contain; border: 0.2mm solid #000; }
+.doc-tile .doc-box { min-height: 34mm; }
+
+.colourways { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6mm 8mm; align-items: start; }
+.swatch { display: inline-block; width: 18mm; height: 0; border-top: 6mm solid #000; outline: 0.2mm solid #000; vertical-align: middle; }
+
+.artworks { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6mm 8mm; align-items: start; }
+.artwork { display: grid; grid-template-columns: 45mm minmax(0, 1fr); gap: 4mm; align-items: start; }
+.artwork > img { width: 45mm; max-height: 45mm; object-fit: contain; border: 0.2mm solid #000; }
+.artwork .doc-box { min-height: 30mm; }
+.doc-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1.2mm 3mm; }
+.doc-facts dt { font-size: 7.5pt; letter-spacing: 0.05em; text-transform: uppercase; color: #333; padding-top: 0.4mm; }
+.doc-facts dd { white-space: pre-wrap; }
+
+/* cover */
+.sheet-in.cover { flex-direction: row; align-items: stretch; gap: 10mm; }
+.cover-text { flex: 0 0 36%; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 3mm; }
+.cover-logo { max-width: 60mm; max-height: 34mm; object-fit: contain; margin-bottom: 6mm; }
+.cover-company { font-size: 9pt; letter-spacing: 0.12em; text-transform: uppercase; }
+.cover-name { font-size: 30pt; line-height: 1.05; font-weight: 800; text-transform: uppercase; }
+.cover-sub { font-size: 13pt; }
+.cover-tag { margin-top: 8mm !important; padding-top: 3mm; border-top: 0.5mm solid #000; font-size: 10pt; font-weight: 700; letter-spacing: 0.2em; }
+.cover-rev { font-size: 8pt; }
+.cover-product { font-size: 7pt; letter-spacing: 0.1em; text-transform: uppercase; color: #444; }
+.cover-photos { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6mm; align-items: center; }
+.cover-photo { text-align: center; min-width: 0; }
+.cover-photo img { max-width: 100%; max-height: 150mm; margin: 0 auto; object-fit: contain; }
+.cover-photo .doc-box { min-height: 110mm; }
+
+@page { size: A4 landscape; margin: 10mm; }
+
+@media print {
+  html, body { display: block !important; height: auto !important; min-height: 0 !important; overflow: visible !important; background: #fff !important; }
+  /* Only the sheets print. */
+  .bar, .chrome-rule, .notice, noscript, .form-col, .sheet-caption { display: none !important; }
+  .work, .preview-col, #preview, .sheet-slot {
+    display: block !important; width: auto !important; height: auto !important; overflow: visible !important;
+    margin: 0 !important; padding: 0 !important; border: 0 !important; background: none !important;
+  }
+  /* The page margin is the sheet's padding; a sheet fills the printable area so its footer block sits at the bottom. */
+  .sheet {
+    zoom: 1 !important;
+    width: 100%;
+    max-width: calc(var(--page-w) - 20mm);
+    min-height: calc(var(--page-h) - 22mm);
+    padding: 0;
+    box-shadow: none !important;
+    break-inside: avoid;
+  }
+  .sheet-slot { break-after: page; }
+  .sheet-slot:last-child { break-after: auto; }
+}

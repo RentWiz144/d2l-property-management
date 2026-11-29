@@ -304,3 +304,598 @@ test('public/lib uses no Node-only APIs', () => {
     for (const m of src.matchAll(/from ['"]([^'"]+)['"]/g)) assert.match(m[1], /^\.\/[a-z-]+\.js$/, `${f} imports ${m[1]}`);
   }
 });
+
+// ================================================================ review rulings
+
+const cw = (...names) => names.map((name, i) => ({ id: `c${i + 1}`, name, colours: [] }));
+const packWith = (...names) => { const p = newPack(); p.colourways = cw(...names); return p; };
+const envelope = (pack, version = 1) => JSON.stringify({ format: 'chozen-techpack', version, pack });
+
+// ---------------------------------------------------------------- 1. steps do not depend on the base size
+test('grade steps: steps[size] is the difference from the size before it, whatever the base', () => {
+  const sizes = ['S', 'M', 'L', 'XL', '2XL'];
+  const steps = { M: 2, L: 2.5, XL: 3, '2XL': 3.5 };
+  const atM = gradeRow({ values: { M: '54' }, manual: { M: true }, steps }, sizes, 'M');
+  assert.deepEqual(atM.values, { S: '52', M: '54', L: '56.5', XL: '59.5', '2XL': '63' });
+  // same row, same steps, base moved to XL (XL is now the hand-entered cell)
+  const atXL = gradeRow({ ...atM, manual: { XL: true } }, sizes, 'XL');
+  assert.deepEqual(atXL.values, atM.values);
+  // and from every other base as well
+  for (const base of sizes) assert.deepEqual(gradeRow({ ...atM, manual: { [base]: true } }, sizes, base).values, atM.values, base);
+  // the first size never needs a step; a step stored for it is not used
+  assert.deepEqual(gradeIssues({ values: { M: '54' }, manual: { M: true }, steps }, sizes, 'M'), []);
+  assert.deepEqual(gradeRow({ values: { M: '54' }, manual: { M: true }, steps: { ...steps, S: 99 } }, sizes, 'M').values, atM.values);
+});
+test('grade steps: grading down subtracts the step of the size being left', () => {
+  const g = gradeRow({ values: { L: '60' }, manual: { L: true }, steps: { S: 1, M: 2, L: 4 } }, ['XS', 'S', 'M', 'L'], 'L');
+  assert.deepEqual(g.values, { XS: '53', S: '54', M: '56', L: '60' });
+});
+
+// ---------------------------------------------------------------- 2. no silent fallbacks
+test('gradeRow: a missing, blank or unparseable step leaves the cell empty and stops the chain', () => {
+  const sizes = ['XS', 'S', 'M', 'L', 'XL', '2XL'];
+  for (const bad of [undefined, null, '', '  ', '1/2', '2cm', 'abc', NaN, {}, []]) {
+    // above the base: L has no usable step, so L and everything after it stay empty
+    const up = gradeRow({ values: { M: '50', L: '99', XL: '99', '2XL': '99' }, manual: { M: true }, steps: { S: 1, M: 1, L: bad, XL: 2, '2XL': 2 } }, sizes, 'M');
+    assert.deepEqual(up.values, { XS: '48', S: '49', M: '50' }, `up ${String(bad)}`);
+    // below the base: the M step is the one used to reach S
+    const down = gradeRow({ values: { M: '50', S: '99', XS: '99' }, manual: { M: true }, steps: { S: 1, M: bad, L: 2, XL: 2, '2XL': 2 } }, sizes, 'M');
+    assert.deepEqual(down.values, { M: '50', L: '52', XL: '54', '2XL': '56' }, `down ${String(bad)}`);
+  }
+  // a step is never inherited from the neighbouring interval, and there is no default step
+  const g = gradeRow({ values: { M: '50' }, manual: { M: true }, steps: { L: 2 } }, ['M', 'L', 'XL'], 'M');
+  assert.deepEqual(g.values, { M: '50', L: '52' });
+  assert.deepEqual(gradeRow({ values: { M: '50' }, manual: { M: true }, steps: {} }, ['S', 'M', 'L'], 'M').values, { M: '50' });
+  assert.deepEqual(gradeRow({ values: { M: '50' }, manual: { M: true } }, ['S', 'M', 'L'], 'M').values, { M: '50' });
+});
+test('gradeRow: hand-entered cells survive a broken chain and a hand-entered number restarts it', () => {
+  const sizes = ['M', 'L', 'XL', '2XL', '3XL'];
+  const g = gradeRow({ values: { M: '50', XL: '61', L: '7', '3XL': 'x' }, manual: { M: true, XL: true }, steps: { '2XL': 3 } }, sizes, 'M');
+  assert.deepEqual(g.values, { M: '50', XL: '61', '2XL': '64' });
+  assert.deepEqual(gradeIssues({ values: { M: '50', XL: '61' }, manual: { M: true, XL: true }, steps: { '2XL': 3 } }, sizes, 'M'),
+    [{ size: 'L', reason: 'no step' }, { size: '3XL', reason: 'no step' }]);
+});
+test('gradeIssues lists what stops a row from grading', () => {
+  const sizes = ['XS', 'S', 'M', 'L', 'XL'];
+  const full = { S: 1, M: 1, L: 1, XL: 1 };
+  assert.deepEqual(gradeIssues({ values: { M: '50' }, manual: { M: true }, steps: full }, sizes, 'M'), []);
+  // no base value: blank, text, missing
+  for (const v of [undefined, '', '  ', 'n/a']) {
+    assert.deepEqual(gradeIssues({ values: { M: v }, manual: {}, steps: full }, sizes, 'M'), [{ size: 'M', reason: 'no base value' }], String(v));
+  }
+  assert.deepEqual(gradeIssues({}, sizes, 'M'), [{ size: 'M', reason: 'no base value' }]);
+  assert.deepEqual(gradeIssues(null, sizes, 'M'), [{ size: 'M', reason: 'no base value' }]);
+  // base size not in the size list
+  assert.deepEqual(gradeIssues({ values: { M: '50' }, steps: full }, ['S', 'L'], 'M'), [{ size: 'M', reason: 'no base value' }]);
+  // missing steps are reported under the size whose step is missing, in size order
+  assert.deepEqual(gradeIssues({ values: { M: '50' }, manual: { M: true }, steps: { S: '', M: '1/2', L: '2cm', XL: 1 } }, sizes, 'M'),
+    [{ size: 'S', reason: 'no step' }, { size: 'M', reason: 'no step' }, { size: 'L', reason: 'no step' }]);
+  // a step is not needed to reach a cell that was typed in by hand
+  assert.deepEqual(gradeIssues({ values: { M: '50', L: '53', S: '48' }, manual: { M: true, L: true, S: true }, steps: { S: 1, XL: 1 } }, sizes, 'M'), []);
+  // a no-grade row needs no steps, only a base value
+  assert.deepEqual(gradeIssues({ values: { M: '15' }, manual: { M: true }, steps: {}, noGrade: true }, sizes, 'M'), []);
+  assert.deepEqual(gradeIssues({ values: {}, manual: {}, steps: {}, noGrade: true }, sizes, 'M'), [{ size: 'M', reason: 'no base value' }]);
+  // does not change the row
+  const row = { values: { M: '50' }, manual: { M: true }, steps: {} }; const frozen = JSON.stringify(row);
+  gradeIssues(row, sizes, 'M'); assert.equal(JSON.stringify(row), frozen);
+});
+test('gradeRow: a graded result below 0 leaves the cell empty', () => {
+  const sizes = ['XS', 'S', 'M', 'L'];
+  const row = { values: { M: '1', XS: '9', S: '9' }, manual: { M: true }, steps: { S: 0.5, M: 1.5, L: 1 } };
+  const g = gradeRow(row, sizes, 'M');
+  assert.deepEqual(g.values, { M: '1', L: '2' }); noNaN(g);
+  assert.deepEqual(gradeIssues(row, sizes, 'M'), [{ size: 'XS', reason: 'below zero' }, { size: 'S', reason: 'below zero' }]);
+  // exactly 0 is a measurement
+  assert.equal(gradeRow({ values: { M: '1' }, manual: { M: true }, steps: { M: 1 } }, ['S', 'M'], 'M').values.S, '0');
+});
+test('gradeRow: emptying the base clears every non-manual cell', () => {
+  const sizes = ['S', 'M', 'L', 'XL'];
+  for (const base of ['', '   ', 'n/a', undefined]) {
+    const g = gradeRow({ values: { S: '48', M: base, L: '52', XL: '55' }, manual: { M: true, XL: true }, steps: { M: 2, L: 2, XL: 2 } }, sizes, 'M');
+    assert.equal('S' in g.values, false, String(base)); assert.equal('L' in g.values, false, String(base));
+    assert.equal(g.values.XL, '55'); assert.equal(g.values.M, base);
+  }
+  // also for a no-grade row
+  const n = gradeRow({ values: { S: '15', M: '', L: '15' }, manual: {}, steps: {}, noGrade: true }, ['S', 'M', 'L'], 'M');
+  assert.deepEqual(n.values, { M: '' });
+});
+test('gradeRow noGrade copies the base value, never a neighbouring hand-entered cell', () => {
+  const g = gradeRow({ values: { M: '15', L: '16', S: '3' }, manual: { M: true, L: true }, steps: { S: 5, M: 5, L: 5, XL: 5, '2XL': 5 }, noGrade: true }, ['XS', 'S', 'M', 'L', 'XL', '2XL'], 'M');
+  assert.deepEqual(g.values, { XS: '15', S: '15', M: '15', L: '16', XL: '15', '2XL': '15' });
+  const h = gradeRow({ values: { M: '15', S: '14' }, manual: { M: true, S: true }, steps: {}, noGrade: true }, ['XS', 'S', 'M'], 'M');
+  assert.equal(h.values.XS, '15');
+});
+test('starter rows carry an explicit numeric step for every size after the first', () => {
+  for (const type of [...GARMENT_TYPES, 'not set']) {
+    const rows = starterRows(type, DEFAULT_SIZES);
+    for (const r of rows) {
+      assert.deepEqual(Object.keys(r.steps), DEFAULT_SIZES.slice(1), `${type} ${r.name}`);
+      for (const s of DEFAULT_SIZES.slice(1)) assert.ok(typeof r.steps[s] === 'number' && Number.isFinite(r.steps[s]), `${type} ${r.name} ${s}`);
+      assert.deepEqual(gradeIssues({ ...r, values: { M: '20' }, manual: { M: true } }, DEFAULT_SIZES, 'M'), []);
+    }
+    assert.ok(rows.some((r) => r.noGrade) || !['jacket', 'hoodie', 'sweater'].includes(type));
+  }
+  const rib = starterRows('hoodie', DEFAULT_SIZES).find((r) => r.name === 'RIB HEIGHT');
+  assert.equal(rib.noGrade, true); assert.equal(Object.keys(rib.steps).length, 6);
+  assert.deepEqual(newRow('X', 'A', ['S', 'M', 'L'], 2).steps, { M: 2, L: 2 });
+  assert.deepEqual(newRow('X', 'A', ['S', 'M', 'L']).steps, { M: 1, L: 1 });
+});
+
+// ---------------------------------------------------------------- 3. purchase order numbers
+test('parseQty: whole non-negative units or null', () => {
+  for (const [v, n] of [['1,000', 1000], ['1 000', 1000], [1000, 1000], ['1000', 1000], [' 12 ', 12], ['0', 0], [0, 0], ['12,345,678', 12345678], ['007', 7]]) assert.equal(parseQty(v), n, JSON.stringify(v));
+  for (const v of [10.9, '10.9', '10.0', '12,5', '1,00', '1,0000', ',000', '1,,000', -3, '-3', 'ten', '', '  ', null, undefined, NaN, Infinity, {}, [], true, '12 units', '1e3', '0x10', '+5']) assert.equal(parseQty(v), null, JSON.stringify(v));
+});
+test('parseMoney: a non-negative amount or null', () => {
+  for (const [v, n] of [[12.5, 12.5], ['12.50', 12.5], ['$12.50', 12.5], ['1,250.00', 1250], ['1,250', 1250], ['9,99', 9.99], ['9,5', 9.5], ['0', 0], [0, 0], [' 14 ', 14], ['$ 1,250', 1250], ['1,234,567.89', 1234567.89], ['.5', 0.5], ['12.', 12]]) assert.equal(parseMoney(v), n, JSON.stringify(v));
+  for (const v of [-1, '-1', '-9,99', '$-5', 'abc', '', '  ', null, undefined, NaN, Infinity, {}, [], true, '12.50 each', '1,2500', '1,25,000', '1.250,00', '9,999.5.1', '$', '1e3', '12,5,0']) assert.equal(parseMoney(v), null, JSON.stringify(v));
+});
+test('poTotals lists every non-empty input it could not read and counts it as 0', () => {
+  const p = packWith('Black', 'Silver', 'Red');
+  const po = newPO(p, 'PO-1');
+  po.qty = { c1: { XS: '', S: 'ten', M: '1,000', L: 10.9, XL: -3, '2XL': '12,5', '3XL': null }, c2: { M: '1 000', L: '  ' }, c3: { S: 2 } };
+  po.price = { c1: '$1,250.00', c2: 'cheap', c3: -4 };
+  const t = poTotals(po, p); noNaN(t);
+  assert.deepEqual(t.invalid, [
+    { colourwayId: 'c1', size: 'S' }, { colourwayId: 'c1', size: 'L' }, { colourwayId: 'c1', size: 'XL' }, { colourwayId: 'c1', size: '2XL' },
+    { colourwayId: 'c2', field: 'price' }, { colourwayId: 'c3', field: 'price' },
+  ]);
+  assert.equal(t.units, 2002); assert.equal(t.bySize.M, 2000); assert.equal(t.bySize.L, 0); assert.equal(t.bySize.XL, 0);
+  assert.deepEqual(t.byColourway, { c1: { units: 1000, amount: 1250000 }, c2: { units: 1000, amount: 0 }, c3: { units: 2, amount: 0 } });
+  assert.equal(t.amount, 1250000);
+  // nothing wrong: an empty list, and blank prices are not reported
+  const ok = newPO(p, 'PO-2'); ok.qty = { c1: { M: 1 } }; ok.price = { c1: '', c2: null };
+  assert.deepEqual(poTotals(ok, p).invalid, []);
+  assert.deepEqual(poTotals(null, null).invalid, []);
+});
+test('poTotals never truncates a fractional quantity into units', () => {
+  const p = packWith('Black');
+  const po = newPO(p, 'PO-1'); po.qty = { c1: { S: 10.9, M: '10.9', L: 5 } }; po.price = { c1: 1 };
+  const t = poTotals(po, p);
+  assert.equal(t.units, 5); assert.equal(t.bySize.S, 0); assert.equal(t.bySize.M, 0); assert.equal(t.amount, 5);
+  assert.deepEqual(t.invalid, [{ colourwayId: 'c1', size: 'S' }, { colourwayId: 'c1', size: 'M' }]);
+});
+test('poTotals never lets a negative price reduce the amount', () => {
+  const p = packWith('Black', 'Silver');
+  const po = newPO(p, 'PO-1'); po.qty = { c1: { M: 10 }, c2: { M: 10 } }; po.price = { c1: -5, c2: 2 };
+  const t = poTotals(po, p);
+  assert.equal(t.byColourway.c1.amount, 0); assert.equal(t.amount, 20);
+  assert.deepEqual(t.invalid, [{ colourwayId: 'c1', field: 'price' }]);
+  po.price.c1 = '-5'; assert.equal(poTotals(po, p).amount, 20);
+});
+test('poTotals rounds each line to cents before adding the lines up', () => {
+  const p = packWith('A', 'B', 'C');
+  const po = newPO(p, 'PO-1'); po.qty = { c1: { M: 1 }, c2: { M: 1 }, c3: { M: 3 } }; po.price = { c1: 0.005, c2: 0.005, c3: 0.1 };
+  const t = poTotals(po, p);
+  assert.equal(t.byColourway.c1.amount, 0.01); assert.equal(t.byColourway.c2.amount, 0.01);
+  assert.equal(t.byColourway.c3.amount, 0.3); // not 0.30000000000000004
+  assert.equal(t.amount, 0.32); // the printed lines add up to the printed total
+});
+
+// ---------------------------------------------------------------- 4. issued purchase orders are frozen
+test('issuePO records the pack revision and its date', () => {
+  const p = packWith('Black'); p.revision = 4; p.revisionDate = '2026-03-09';
+  const d = newPO(p, 'PO-1'); d.qty = { c1: { M: 1 } };
+  const po = issuePO(d, p);
+  assert.equal(po.packRevision, 4); assert.equal(po.packRevisionDate, '2026-03-09');
+  assert.match(po.issuedAt, /^\d{4}-\d{2}-\d{2}T/);
+  assert.equal(newPO(p, 'x').packRevisionDate, null);
+});
+test('issuePO freezes quantities and prices; an issued PO reads only its snapshot', () => {
+  const p = packWith('Black', 'Silver'); p.header.styleNumber = 'CZ-1';
+  const d = newPO(p, 'PO-1'); d.qty = { c1: { S: '1,000', M: 20 }, c2: { M: '5' }, gone: { M: 99 } }; d.price = { c1: '9,99', c2: '$14' };
+  const po = issuePO(d, p);
+  const before = JSON.stringify([poView(po, p), poTotals(po, p)]);
+  assert.equal(poTotals(po, p).units, 1025); assert.equal(poTotals(po, p).amount, 10259.8);
+  assert.deepEqual(poTotals(po, p).invalid, []);
+  assert.equal(po.snapshot.qty.c1.S, 1000); assert.equal(po.snapshot.price.c1, 9.99); assert.equal(po.snapshot.price.c2, 14);
+  assert.equal('gone' in po.snapshot.qty, false);
+  // editing the live quantity and price fields of an issued PO changes nothing
+  po.qty = { c1: { S: 1 } }; po.price = { c1: 1000, c2: 'x' }; po.number = 'changed';
+  assert.equal(JSON.stringify([poView(po, p), poTotals(po, p)]), before);
+  delete po.qty; delete po.price;
+  assert.equal(JSON.stringify([poView(po, p), poTotals(po, p)]), before);
+  assert.equal(JSON.stringify([poView(po, null), poTotals(po, undefined)]), before);
+  // the view carries the frozen numbers for printing
+  assert.equal(poView(po, p).qty.c1.M, 20); assert.equal(poView(po, p).price.c2, 14);
+  // a draft's view carries the live ones
+  assert.deepEqual(poView(d, p).qty, d.qty); assert.deepEqual(poView(d, p).price, d.price);
+});
+test('poView returns a deep copy', () => {
+  const p = packWith('Black'); p.colourways[0].colours = [{ category: 'main body', code: 'X', hex: '#000000' }];
+  const d = newPO(p, 'PO-1'); d.qty = { c1: { M: 1 } }; d.price = { c1: 2 };
+  const po = issuePO(d, p);
+  const frozen = JSON.stringify(po);
+  const v = poView(po, p);
+  v.styleNumber = 'hacked'; v.sizes.push('99'); v.colourways[0].name = 'hacked'; v.colourways[0].colours[0].code = 'hacked'; v.colourways.push({ id: 'z' }); v.qty.c1.M = 500; v.price.c1 = 0;
+  assert.equal(JSON.stringify(po), frozen);
+  assert.notEqual(poView(po, p), po.snapshot); assert.notEqual(poView(po, p), poView(po, p));
+  // the same for a draft: the view is not the live pack
+  const packFrozen = JSON.stringify(p); const draftFrozen = JSON.stringify(d);
+  const dv = poView(d, p);
+  dv.colourways[0].name = 'hacked'; dv.colourways[0].colours.push({}); dv.sizes.length = 0; dv.qty.c1.M = 7;
+  assert.equal(JSON.stringify(p), packFrozen); assert.equal(JSON.stringify(d), draftFrozen);
+});
+test('issuePO refuses with a plain message until the order can be issued', () => {
+  const p = packWith('Black');
+  const good = () => { const d = newPO(p, 'PO-1'); d.qty = { c1: { M: 10 } }; d.price = { c1: 5 }; return d; };
+  const plain = (fn, message) => assert.throws(fn, (e) => e instanceof Error && e.constructor === Error && e.message === message);
+  for (const number of ['', '   ', null, undefined]) plain(() => issuePO({ ...good(), number }, p), 'Give the purchase order a number first.');
+  plain(() => issuePO(null, p), 'Give the purchase order a number first.');
+  plain(() => issuePO(good(), newPack()), 'Add a colourway first.');
+  plain(() => issuePO(good(), null), 'Add a colourway first.');
+  plain(() => issuePO({ ...good(), qty: {} }, p), 'Enter at least one quantity first.');
+  plain(() => issuePO({ ...good(), qty: { c1: { M: 0, L: '' } } }, p), 'Enter at least one quantity first.');
+  plain(() => issuePO({ ...good(), qty: { other: { M: 10 } } }, p), 'Enter at least one quantity first.');
+  plain(() => issuePO({ ...good(), qty: { c1: { M: 10, L: 'ten' } } }, p), 'Fix the highlighted quantities or prices first.');
+  plain(() => issuePO({ ...good(), qty: { c1: { M: 10.5 } } }, p), 'Fix the highlighted quantities or prices first.');
+  plain(() => issuePO({ ...good(), qty: { c1: { M: 'ten' } } }, p), 'Fix the highlighted quantities or prices first.'); // something was typed: say fix it, not "enter one"
+  plain(() => issuePO({ ...good(), price: { c1: 'abc' } }, p), 'Fix the highlighted quantities or prices first.');
+  plain(() => issuePO({ ...good(), price: { c1: -1 } }, p), 'Fix the highlighted quantities or prices first.');
+  // a blank price is allowed (price agreed later); it is frozen as 0
+  const noPrice = issuePO({ ...good(), price: {} }, p);
+  assert.equal(noPrice.status, 'issued'); assert.equal(poTotals(noPrice, p).amount, 0); assert.equal(poTotals(noPrice, p).units, 10);
+  assert.equal(issuePO(good(), p).status, 'issued');
+  assert.equal(issuePO({ ...good(), number: 7 }, p).status, 'issued');
+});
+test('a PO marked issued without a snapshot is treated as a draft', () => {
+  const p = packWith('Black'); p.header.styleNumber = 'CZ-1';
+  for (const snapshot of [null, undefined, 'x', 5, []]) {
+    const po = { ...newPO(p, 'PO-1'), status: 'issued', snapshot, qty: { c1: { M: 4 } }, price: { c1: 2 } };
+    assert.equal(poView(po, p).styleNumber, 'CZ-1'); assert.equal(poView(po, p).colourways[0].name, 'Black');
+    assert.equal(poTotals(po, p).units, 4); assert.equal(poTotals(po, p).amount, 8);
+    p.colourways[0].name = 'Renamed'; assert.equal(poView(po, p).colourways[0].name, 'Renamed'); p.colourways[0].name = 'Black';
+    // and it can still be issued properly, with the same checks as a draft
+    const issued = issuePO(po, p);
+    assert.equal(issued.status, 'issued'); assert.equal(issued.snapshot.qty.c1.M, 4); assert.equal(issued.packRevision, 1);
+    assert.throws(() => issuePO({ ...po, qty: {} }, p), /Enter at least one quantity first\./);
+  }
+});
+
+// ---------------------------------------------------------------- 5. parseSizes
+test('parseSizes splits on commas, semicolons and newlines; duplicates are case-insensitive', () => {
+  assert.deepEqual(parseSizes('XS; S\nM\r\nL,XL ;; \n 2XL'), ['XS', 'S', 'M', 'L', 'XL', '2XL']);
+  assert.deepEqual(parseSizes('S, s, M, m , S,Xl,XL'), ['S', 'M', 'Xl']);
+  assert.deepEqual(parseSizes('one size'), ['one size']);
+  for (const v of [null, undefined, '', ' , ;\n', {}, [], true, NaN]) assert.deepEqual(parseSizes(v), [], String(v));
+  assert.deepEqual(parseSizes(38), ['38']);
+  assert.deepEqual(packSizes({ header: { sizeRange: 'S;M' } }), ['S', 'M']); assert.deepEqual(packSizes(null), []);
+});
+
+// ---------------------------------------------------------------- 6. parsePack hardening
+const PNG = { dataUrl: 'data:image/png;base64,AAAA', w: 10, h: 20 };
+const JPG = { dataUrl: 'data:image/jpeg;base64,AAAA', w: 10, h: 20 };
+const WEBP = { dataUrl: 'data:image/webp;base64,AAAA', w: 10, h: 20 };
+function richPack() {
+  const p = packWith('Black', 'Silver');
+  p.header.logo = { ...PNG }; p.header.styleNumber = 'CZ-1'; p.header.styleName = 'Orbit';
+  p.photos = { front: { ...JPG }, back: null }; p.flats = { front: { ...WEBP }, back: { ...PNG } };
+  p.lines = { front: [{ letter: 'A', x1: 0.1, y1: 0.2, x2: 0.9, y2: 0.2 }], back: [] };
+  p.markers = { front: [{ n: 1, x: 0.5, y: 0.5 }], back: [{ n: 1, x: 0, y: 1 }] };
+  p.colourways[0].colours = [{ category: 'main body', code: 'CZ-BLACK-01', hex: '#050505' }, { category: 'zip', code: '', hex: '' }];
+  p.details = [{ id: 'd1', label: 'Cuff', image: { ...PNG } }, { id: 'd2', label: 'No picture yet', image: null }];
+  p.labelImages = [{ ...PNG }, { ...JPG }];
+  p.artworks = [{ id: 'a1', image: { ...WEBP }, name: 'Chest logo', placement: 'left chest', width: '8', height: '3', technique: 'embroidery', colours: 'silver', note: '' }];
+  p.materialsText = 'Shell: nylon'; p.constructionText = '1. Twin needle'; p.labelsText = 'Neck label';
+  p.rows[0].values = { M: '44', L: '45.5' }; p.rows[0].manual = { M: true }; p.rows[1].tol = '0,5';
+  const d = newPO(p, 'PO-1'); d.qty = { c1: { M: 10, L: '1,000' }, c2: { S: 5 } }; d.price = { c1: '9,99', c2: 14 };
+  p.pos = [issuePO(d, p), newPO(p, 'PO-2')];
+  return p;
+}
+test('parsePack: a full pack round-trips exactly and parsing is repeatable', () => {
+  const p = richPack();
+  const once = parsePack(serializePack(p));
+  assert.deepEqual(once, p);
+  assert.deepEqual(parsePack(serializePack(once)), once);
+});
+test('parsePack strips a leading BOM', () => {
+  const p = newPack();
+  assert.deepEqual(parsePack('﻿' + serializePack(p)), p);
+  assert.throws(() => parsePack('﻿nope'), /Not a ChoZen tech pack file/);
+});
+test('parsePack refuses a file from a newer version with its own message', () => {
+  const newer = 'This pack file was made by a newer version of ChoZen Tech Pack Studio.';
+  for (const v of [2, 3, 99, 1.5]) assert.throws(() => parsePack(envelope({}, v)), (e) => e instanceof Error && e.message === newer, String(v));
+  assert.throws(() => parsePack('﻿' + envelope(newPack(), 2)), (e) => e.message === newer);
+  // a wrong format is still "not a pack", whatever the version says
+  assert.throws(() => parsePack(JSON.stringify({ format: 'other', version: 2, pack: {} })), /Not a ChoZen tech pack file/);
+  for (const v of [0, -1, '2', null, true]) assert.throws(() => parsePack(JSON.stringify({ format: 'chozen-techpack', version: v, pack: {} })), /Not a ChoZen tech pack file/, String(v));
+});
+test('parsePack repairs the scalar fields instead of trusting them', () => {
+  const open = (pack) => parsePack(envelope(pack));
+  for (const id of ['', '  ', 5, null, {}, [], true]) { const a = open({ id }); assert.equal(typeof a.id, 'string'); assert.ok(a.id.trim().length > 5, String(id)); }
+  assert.equal(open({ id: 'keep-me' }).id, 'keep-me');
+  for (const revision of [0, -2, 1.5, '3', 'x', null, {}, [], true]) assert.equal(open({ revision }).revision, 1, JSON.stringify(revision));
+  assert.equal(open({ revision: 7 }).revision, 7);
+  for (const v of ['mm', 'CM', '', 5, null, {}, []]) { assert.equal(open({ unit: v }).unit, 'cm'); assert.equal(open({ paper: v }).paper, 'A4'); assert.equal(open({ garmentType: v }).garmentType, 'not set'); }
+  assert.equal(open({ unit: 'in' }).unit, 'in'); assert.equal(open({ paper: 'Letter' }).paper, 'Letter'); assert.equal(open({ paper: 'letter' }).paper, 'A4');
+  for (const g of GARMENT_TYPES) assert.equal(open({ garmentType: g }).garmentType, g);
+  assert.equal(open({ garmentType: 'cape' }).garmentType, 'not set');
+  for (const v of ['', 5, null, {}, []]) assert.match(open({ revisionDate: v }).revisionDate, /^\d{4}-\d{2}-\d{2}$/);
+  // base size is picked from the size range
+  assert.equal(open({ baseSize: 'L', header: { sizeRange: 'S, M, L' } }).baseSize, 'L');
+  assert.equal(open({ baseSize: 'XXL', header: { sizeRange: 'S, M, L' } }).baseSize, 'M');
+  assert.equal(open({ baseSize: { a: 1 }, header: { sizeRange: '36; 38; 40' } }).baseSize, '38');
+  assert.equal(open({ baseSize: ['M'], header: {} }).baseSize, 'M');
+  assert.equal(open({ baseSize: 7 }).baseSize, 'M');
+  // text fields
+  const t = open({ materialsText: { a: 1 }, constructionText: ['x'], labelsText: null, header: { company: {}, designer: 12, styleNumber: ['x'], styleName: null, mainFabric: true, description: 'ok', sizeRange: { x: 1 }, date: [] } });
+  assert.deepEqual([t.materialsText, t.constructionText, t.labelsText], ['', '', '']);
+  assert.deepEqual(t.header, { logo: null, company: '', designer: '12', styleNumber: '', styleName: '', mainFabric: '', description: 'ok', sizeRange: '', date: '' });
+});
+test('parsePack array guards: a non-array where a list belongs becomes an empty list', () => {
+  for (const junk of ['text', 5, null, true, { length: 2, 0: {}, 1: {} }]) {
+    const p = parsePack(envelope({ rows: junk, details: junk, colourways: junk, labelImages: junk, artworks: junk, pos: junk, lines: { front: junk, back: junk }, markers: { front: junk, back: junk } }));
+    for (const k of ['rows', 'details', 'colourways', 'labelImages', 'artworks', 'pos']) assert.deepEqual(p[k], [], `${k} ${JSON.stringify(junk)}`);
+    assert.deepEqual(p.lines, { front: [], back: [] }); assert.deepEqual(p.markers, { front: [], back: [] });
+    assert.equal(measurementsCsv(p).length > 0, true);
+  }
+  for (const junk of ['text', 5, null, true, []]) {
+    const p = parsePack(envelope({ header: junk, photos: junk, flats: junk, lines: junk, markers: junk }));
+    assert.equal(p.header.sizeRange, ''); assert.deepEqual(p.photos, { front: null, back: null }); assert.deepEqual(p.flats, { front: null, back: null });
+    assert.deepEqual(p.lines, { front: [], back: [] }); assert.deepEqual(p.markers, { front: [], back: [] });
+  }
+});
+test('parsePack keeps only png, jpeg and webp images', () => {
+  const bad = [{ dataUrl: 'data:image/svg+xml;base64,AAAA', w: 1, h: 1 }, { dataUrl: 'javascript:alert(1)', w: 1, h: 1 }, { dataUrl: 'https://example.com/a.png', w: 1, h: 1 },
+    { dataUrl: 'data:text/html;base64,AAAA', w: 1, h: 1 }, { dataUrl: ' data:image/png;base64,AAAA', w: 1, h: 1 }, { dataUrl: 5 }, { w: 1, h: 1 }, 'data:image/png;base64,AAAA', 7, null, [], {}];
+  for (const b of bad) {
+    const p = parsePack(envelope({ header: { logo: b }, photos: { front: b, back: PNG }, flats: { front: JPG, back: b },
+      details: [{ id: 'd1', label: 'Cuff', image: b }, { id: 'd2', label: 'ok', image: WEBP }], labelImages: [b, PNG, b], artworks: [{ id: 'a1', name: 'Logo', image: b }] }));
+    const tag = JSON.stringify(b);
+    assert.equal(p.header.logo, null, tag); assert.equal(p.photos.front, null, tag); assert.deepEqual(p.photos.back, PNG); assert.deepEqual(p.flats.front, JPG); assert.equal(p.flats.back, null, tag);
+    assert.equal(p.details.length, 2); assert.equal(p.details[0].image, null, tag); assert.equal(p.details[0].label, 'Cuff'); assert.deepEqual(p.details[1].image, WEBP);
+    assert.deepEqual(p.labelImages, [PNG], tag);
+    assert.equal(p.artworks.length, 1); assert.equal(p.artworks[0].image, null, tag); assert.equal(p.artworks[0].name, 'Logo');
+  }
+  // sizes that are not numbers are reset, the picture is kept
+  assert.deepEqual(parsePack(envelope({ header: { logo: { dataUrl: PNG.dataUrl, w: 'wide', h: -4 } } })).header.logo, { dataUrl: PNG.dataUrl, w: 0, h: 0 });
+});
+test('parsePack drops null and non-object entries from every list', () => {
+  const junk = [null, 5, 'x', true, [], undefined];
+  const p = parsePack(envelope({
+    header: { sizeRange: 'S, M, L' },
+    rows: [...junk, { id: 'r1', name: 'CHEST', values: { M: '50' }, manual: { M: true }, steps: { M: 2, L: 2 } }],
+    colourways: [...junk, { id: 'c1', name: 'Black', colours: [...junk, { category: 'body', code: 'X', hex: '#000000' }] }],
+    details: [...junk, { id: 'd1', label: 'Cuff', image: null }],
+    artworks: [...junk, { id: 'a1', name: 'Logo' }],
+    labelImages: [...junk, PNG],
+    lines: { front: [...junk, { letter: 'A', x1: 0, y1: 0, x2: 1, y2: 1 }], back: junk },
+    markers: { front: junk, back: [...junk, { n: 1, x: 0.5, y: 0.5 }] },
+    pos: [...junk, { id: 'po1', number: 'PO-1', qty: { c1: { M: 3 } }, price: { c1: 2 } }],
+  }));
+  assert.equal(p.rows.length, 1); assert.equal(p.colourways.length, 1); assert.equal(p.colourways[0].colours.length, 1); assert.equal(p.details.length, 1);
+  assert.equal(p.artworks.length, 1); assert.equal(p.labelImages.length, 1); assert.equal(p.lines.front.length, 1); assert.equal(p.lines.back.length, 0);
+  assert.equal(p.markers.front.length, 0); assert.equal(p.markers.back.length, 1); assert.equal(p.pos.length, 1);
+  assert.equal(poTotals(p.pos[0], p).amount, 6);
+});
+test('parsePack clamps line and marker coordinates and drops the ones that are not numbers', () => {
+  const p = parsePack(envelope({
+    lines: { front: [{ letter: 'A', x1: -0.5, y1: 1.7, x2: 0.25, y2: 99 }, { letter: 'B', x1: '0.1', y1: 0, x2: 1, y2: 1 }, { letter: 'C', x1: 0, y1: 0, x2: 1 }, { letter: 'D', x1: null, y1: 0, x2: 1, y2: 1 }, { letter: { x: 1 }, x1: 0, y1: 0, x2: 1, y2: 1 }], back: [] },
+    markers: { front: [{ n: 1, x: -3, y: 4 }, { n: 2, x: '0.5', y: 0.5 }, { n: 3, x: 0.5 }, { n: 4, x: 0.25, y: 0.75 }, { n: 5, x: {}, y: [] }], back: [] },
+  }));
+  assert.deepEqual(p.lines.front, [{ letter: 'A', x1: 0, y1: 1, x2: 0.25, y2: 1 }, { letter: '', x1: 0, y1: 0, x2: 1, y2: 1 }]);
+  assert.deepEqual(p.markers.front, [{ n: 1, x: 0, y: 1 }, { n: 4, x: 0.25, y: 0.75 }]);
+});
+test('parsePack re-issues missing and duplicate ids in rows, colourways and purchase orders', () => {
+  const p = parsePack(envelope({
+    rows: [{ id: 'r', name: 'A' }, { id: 'r', name: 'B' }, { name: 'C' }, { id: 5, name: 'D' }, { id: '', name: 'E' }],
+    colourways: [{ id: 'c', name: 'A' }, { id: 'c', name: 'B' }, { id: null, name: 'C' }],
+    pos: [{ id: 'p', number: '1' }, { id: 'p', number: '2' }, { number: '3' }],
+  }));
+  for (const list of [p.rows, p.colourways, p.pos]) {
+    const ids = list.map((x) => x.id);
+    assert.equal(new Set(ids).size, ids.length); for (const id of ids) assert.ok(typeof id === 'string' && id.length > 0);
+  }
+  assert.equal(p.rows[0].id, 'r'); assert.equal(p.colourways[0].id, 'c'); assert.equal(p.pos[0].id, 'p');
+  assert.deepEqual(p.rows.map((r) => r.name), ['A', 'B', 'C', 'D', 'E']);
+});
+test('parsePack: colours must be #rrggbb, rows and purchase orders are put into shape', () => {
+  const p = parsePack(envelope({
+    header: { sizeRange: 'S, M, L' },
+    colourways: [{ id: 'c1', name: { x: 1 }, colours: [{ category: 5, code: ['x'], hex: '#ABCDEF' }, { hex: 'red' }, { hex: '#fff' }, { hex: 'url(javascript:1)' }, { hex: '#12345g' }, { hex: 123456 }, { hex: '#1234567' }] }, { id: 'c2', name: 'Silver', colours: 'none' }],
+    rows: [{ id: 'r1', letter: 5, name: { a: 1 }, tol: 0.5, noGrade: 'yes', values: { S: 48, M: '50', L: { x: 1 }, XL: null }, manual: { M: true, S: 'yes', L: 1 }, steps: { M: 2, L: '2,5', XL: {}, S: null } },
+      { id: 'r2', values: 'x', manual: [], steps: 7 }],
+    pos: [{ id: 'p1', number: 12, status: 'issued', buyer: {}, notes: ['x'], currency: null, qty: { c1: { M: 5, L: {}, S: '3' }, c2: 'lots', c3: null }, price: { c1: '9,99', c2: {} }, issuedAt: 5, packRevision: 'two', packRevisionDate: {}, snapshot: 'gone' },
+      { id: 'p2', number: 'PO-2', status: 'issued', snapshot: { styleNumber: 5, styleName: {}, sizes: ['S', 7, null, 'M'], colourways: [null, { id: 'c1', name: 'Black', colours: [{ hex: 'nope' }] }], qty: { c1: { M: 2, S: [] } }, price: { c1: 3, zz: {} } } },
+      { id: 'p3', status: 'cancelled', qty: [], price: 'x' }],
+  }));
+  assert.deepEqual(p.colourways[0].colours.map((c) => c.hex), ['#ABCDEF', '', '', '', '', '', '']);
+  assert.equal(p.colourways[0].name, ''); assert.equal(p.colourways[0].colours[0].category, '5'); assert.equal(p.colourways[0].colours[0].code, ''); assert.deepEqual(p.colourways[1].colours, []);
+  assert.deepEqual(p.rows[0], { id: 'r1', letter: '5', name: '', tol: '0.5', noGrade: false, values: { S: '48', M: '50' }, manual: { M: true }, steps: { M: 2, L: '2,5' } });
+  assert.deepEqual(p.rows[1], { id: 'r2', letter: '', name: '', tol: '', noGrade: false, values: {}, manual: {}, steps: {} });
+  const [a, b, c] = p.pos;
+  assert.equal(a.status, 'draft'); assert.equal(a.snapshot, null); assert.equal(a.number, '12'); assert.equal(a.buyer, ''); assert.equal(a.notes, ''); assert.equal(a.currency, '');
+  assert.deepEqual(a.qty, { c1: { M: 5, S: '3' } }); assert.deepEqual(a.price, { c1: '9,99' });
+  assert.equal(a.issuedAt, null); assert.equal(a.packRevision, null); assert.equal(a.packRevisionDate, null);
+  assert.equal(b.status, 'issued');
+  assert.deepEqual(b.snapshot, { styleNumber: '5', styleName: '', sizes: ['S', 'M'], colourways: [{ id: 'c1', name: 'Black', colours: [{ category: '', code: '', hex: '' }] }], qty: { c1: { M: 2 } }, price: { c1: 3 } });
+  assert.equal(poTotals(b, p).units, 2); assert.equal(poTotals(b, p).amount, 6);
+  assert.equal(c.status, 'draft'); assert.deepEqual(c.qty, {}); assert.deepEqual(c.price, {});
+});
+
+// A deliberately mangled pack: whatever the file holds, once parsePack has accepted it nothing downstream may throw.
+function exercise(p, tag) {
+  const sizes = packSizes(p);
+  assert.ok(Array.isArray(sizes), tag);
+  const csv = measurementsCsv(p); assert.equal(typeof csv, 'string', tag); assert.doesNotMatch(csv, /NaN|undefined|\[object/, tag);
+  for (const row of p.rows) {
+    const g = gradeRow(row, sizes, p.baseSize); noNaN(g);
+    assert.ok(Array.isArray(gradeIssues(row, sizes, p.baseSize)), tag);
+    for (const base of sizes) noNaN(gradeRow(row, sizes, base));
+  }
+  for (const po of p.pos) {
+    const t = poTotals(po, p); noNaN(t);
+    assert.ok(Number.isFinite(t.units) && Number.isFinite(t.amount) && t.units >= 0 && t.amount >= 0 && Array.isArray(t.invalid), tag);
+    const v = poView(po, p);
+    assert.ok(Array.isArray(v.sizes) && Array.isArray(v.colourways) && typeof v.styleNumber === 'string' && typeof v.styleName === 'string', tag);
+    try { const issued = issuePO(po, p); noNaN(poTotals(issued, p)); poView(issued, p); }
+    catch (e) { assert.match(e.message, / first\.$/, tag); }
+  }
+  assert.ok(reletter(p.rows).length === p.rows.length && resizeRows(p.rows, sizes, ['S', 'M']).length === p.rows.length, tag);
+  assert.equal(bumpRevision(p).revision, p.revision + 1, tag);
+  assert.deepEqual(parsePack(serializePack(p)), p, `${tag}: parsing its own output changes nothing`);
+}
+test('parsePack: a deliberately mangled pack never makes the rest of the library throw', () => {
+  const mangled = {
+    id: { $oid: 1 }, revision: 'latest', revisionDate: 20261129, unit: ['cm'], paper: { size: 'A4' }, baseSize: { toString: 'x' }, garmentType: 42,
+    header: { logo: 'logo.png', company: { name: 'ChoZen' }, sizeRange: ' S;;s\nM,,=L, __proto__, constructor, toString ', date: null, styleNumber: ['CZ'], styleName: 9 },
+    photos: { front: [], back: { dataUrl: 'data:image/gif;base64,AAAA' } }, flats: 'none',
+    lines: { front: [null, { x1: 'a' }, { letter: null, x1: 5, y1: -5, x2: 0.5, y2: 0.5 }], back: 'x' },
+    markers: [1, 2, 3],
+    rows: [null, 7, 'row', [], {}, { id: 'r', values: null, manual: null, steps: null }, { id: 'r', letter: '=A', name: '=HYPERLINK("http://x")', tol: {}, noGrade: 1,
+      values: { S: { v: 1 }, M: '=1+1', L: -5, constructor: 'x', toString: '4' }, manual: { S: true, M: true, L: 'true', constructor: true }, steps: { S: 'abc', M: Infinity, L: '1e9', toString: 2 } },
+      { values: { M: '50', S: 'n/a' }, manual: { M: true, S: true }, steps: { M: -80, L: 1e308, toString: '0,5', constructor: 1 }, noGrade: null }],
+    materialsText: {}, constructionText: [], labelsText: 0,
+    details: [{ image: 'x' }, { id: {}, label: [], image: { dataUrl: 'data:image/png;base64,AA', w: {}, h: [] } }],
+    colourways: [null, { id: 'c', name: null, colours: {} }, { id: 'c', colours: [null, { hex: {} }] }, { id: 'constructor', name: 'Odd' }, { id: 'toString' }, { id: {} }],
+    labelImages: { 0: 'x' }, artworks: [[], { image: [], width: {}, colours: ['a'] }],
+    pos: [null, 'po', { id: 'p', status: 'issued' }, { id: 'p', status: 'issued', snapshot: {} },
+      { status: 'issued', number: 'PO-3', snapshot: { sizes: 'S,M', colourways: { 0: {} }, qty: 'x', price: null } },
+      { status: 'issued', number: 'PO-4', snapshot: { sizes: [null, 'M', 'toString'], colourways: [null, { id: 'c' }, { id: null }, { id: 'constructor' }], qty: { c: { M: '1e5', toString: -1 }, constructor: { M: 4 } }, price: { c: 'free', constructor: '1,250' } } },
+      { number: 'PO-5', qty: { c: { M: '10', S: 'ten', constructor: 2 }, constructor: { M: 3, toString: 1 }, toString: { M: 1 } }, price: { c: '-1', constructor: '9,99', toString: {} } },
+      { number: {}, qty: null, price: [] }, { number: 'PO-7', qty: { c: null, constructor: 5 }, price: 7 }],
+    extra: { anything: [1, 2, 3] },
+  };
+  const p = parsePack('﻿' + envelope(mangled));
+  exercise(p, 'mangled');
+  assert.equal(p.unit, 'cm'); assert.equal(p.paper, 'A4'); assert.equal(p.garmentType, 'not set'); assert.equal(p.revision, 1);
+  assert.equal(p.rows.length, 4); assert.equal(p.colourways.length, 5); assert.equal(p.pos.length, 7);
+  assert.equal(new Set(p.colourways.map((c) => c.id)).size, 5);
+  assert.ok(packSizes(p).includes(p.baseSize));
+});
+test('parsePack fuzz: random damage to a real pack is always repaired or refused', () => {
+  let seed = 20261129;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  const pickOf = (a) => a[Math.floor(rnd() * a.length)];
+  const garbage = () => pickOf([null, 0, -1, 1.5, 1e308, '', ' ', 'x', '=1+1', '12,5', '1,000', '-3', '2cm', 'issued', 'constructor', '__proto__', true, false, [], {}, [null], [[]], { a: 1 }, ['S', 'M'], { dataUrl: 'x' }, { length: 3 }, 'data:image/png;base64,AA', '#12', 'S;M\nL']);
+  const damage = (node, depth) => {
+    if (node === null || typeof node !== 'object') return;
+    const keys = Object.keys(node); if (!keys.length) return;
+    const k = pickOf(keys);
+    if (depth > 0 && rnd() < 0.7 && node[k] !== null && typeof node[k] === 'object') return damage(node[k], depth - 1);
+    const r = rnd();
+    if (r < 0.15) { if (Array.isArray(node)) node.splice(Number(k), 1); else delete node[k]; }
+    else if (r < 0.3 && Array.isArray(node)) node.push(garbage(), node[k]);
+    else node[k] = garbage();
+  };
+  const base = JSON.stringify(richPack());
+  let opened = 0;
+  for (let i = 0; i < 600; i++) {
+    const pack = JSON.parse(base);
+    const hits = 1 + Math.floor(rnd() * 8);
+    for (let h = 0; h < hits; h++) damage(pack, 5);
+    let p;
+    try { p = parsePack(envelope(pack)); } catch (e) { assert.match(e.message, /Not a ChoZen tech pack file/); continue; }
+    opened++;
+    exercise(p, `fuzz ${i}: ${JSON.stringify(pack).slice(0, 300)}`);
+  }
+  assert.ok(opened > 500);
+});
+
+// ---------------------------------------------------------------- 7. CSV
+test('csv starts with a UTF-8 BOM, once', () => {
+  const csv = measurementsCsv(newPack());
+  assert.equal(csv.charCodeAt(0), 0xFEFF); assert.equal(csv.indexOf('﻿', 1), -1); assert.ok(csv.startsWith('﻿POM,'));
+  assert.equal(measurementsCsv(null), '﻿POM,Measurement (cm),Tol +/-'); assert.equal(measurementsCsv({ unit: 'in' }), '﻿POM,Measurement (in),Tol +/-');
+});
+test('csv neutralises cells a spreadsheet would run as a formula', () => {
+  const p = newPack(); p.header.sizeRange = 'S, =M, -1, +L, @XL, 38';
+  p.rows = [
+    { letter: '=A', name: '=HYPERLINK("http://evil","x")', tol: '+/- 1', values: { S: '=1+1', '=M': '@SUM(A1)', '-1': '-5', '+L': '+5', '@XL': '-x', 38: '\tcmd' } },
+    { letter: 'B', name: '-CUFF', tol: '-0,5', values: { S: "'quoted", '=M': '1=1', '-1': '', '+L': ' =1', '@XL': '- 5', 38: '\r=1' } },
+    { letter: '@C', name: '\t=1+1', tol: '=1', values: {} },
+    { letter: '+D', name: '\r=1+1', tol: '@x', values: {} },
+  ];
+  const [head, a, b, c, d] = measurementsCsv(p).slice(1).split('\r\n');
+  assert.equal(head, "POM,Measurement (cm),Tol +/-,S,'=M,-1,'+L,'@XL,38");
+  assert.equal(a, `'=A,"'=HYPERLINK(""http://evil"",""x"")",'+/- 1,'=1+1,'@SUM(A1),-5.0,5.0,'-x,cmd`);
+  assert.equal(b, `B,'-CUFF,-0.5,'quoted,1=1,,'=1,'- 5,'=1`);
+  assert.equal(c, "'@C,'\t=1+1,'=1,,,,,,");
+  assert.equal(d, `'+D,"'\r=1+1",'@x,,,,,,`);
+  // no cell of any line starts with a formula character unless it is a plain number
+  for (const line of [head, a, b, c, d]) for (const cell of line.split(',')) assert.ok(!/^"?[=+@\t\r]/.test(cell) && (!/^"?-/.test(cell) || /^-\d+(\.\d+)?$/.test(cell)), cell);
+});
+test('csv numeric cells use the same decimals as fmt() for the unit; a non-numeric tolerance is exported as typed', () => {
+  const p = newPack(); p.header.sizeRange = 'S, M, L';
+  p.rows = [{ letter: 'A', name: 'CHEST', tol: '1', values: { S: '54', M: '54.25', L: '12,5' } }, { letter: 'B', name: 'CUFF', tol: '1/2', values: { S: 0, M: '0', L: 7 } },
+    { letter: 'C', name: 'HEM', tol: 'see note', values: {} }, { letter: 'D', name: 'RIB', tol: '', values: {} }, { letter: 'E', name: 'X', tol: 0.5, values: {} }];
+  const cm = measurementsCsv(p).slice(1).split('\r\n');
+  assert.equal(cm[1], `A,CHEST,${fmt('1', 'cm')},${fmt('54', 'cm')},${fmt('54.25', 'cm')},${fmt('12,5', 'cm')}`);
+  assert.equal(cm[1], 'A,CHEST,1.0,54.0,54.3,12.5'); assert.equal(cm[2], 'B,CUFF,1/2,0.0,0.0,7.0'); assert.equal(cm[3], 'C,HEM,see note,,,'); assert.equal(cm[4], 'D,RIB,,,,'); assert.equal(cm[5], 'E,X,0.5,,,');
+  p.unit = 'in';
+  const inch = measurementsCsv(p).slice(1).split('\r\n');
+  assert.equal(inch[1], `A,CHEST,${fmt(toInches('1'), 'in')},${fmt(toInches('54'), 'in')},${fmt(toInches('54.25'), 'in')},${fmt(toInches('12,5'), 'in')}`);
+  assert.equal(inch[1], 'A,CHEST,0.39,21.26,21.36,4.92'); assert.equal(inch[2], 'B,CUFF,1/2,0.00,0.00,2.76'); assert.equal(inch[3], 'C,HEM,see note,,,');
+});
+test('csv quotes commas, quotes, line feeds and bare carriage returns', () => {
+  const p = newPack(); p.header.sizeRange = 'S';
+  p.rows = [{ letter: 'A', name: 'A\rB', tol: '1', values: { S: 'x\ry' } }, { letter: 'B', name: 'A\nB', tol: 'a,b', values: { S: 'say "hi"' } }, { letter: 'C', name: 'plain', tol: '', values: { S: 'ok' } }];
+  const csv = measurementsCsv(p);
+  assert.ok(csv.includes('A,"A\rB",1.0,"x\ry"\r\n')); assert.ok(csv.includes('B,"A\nB","a,b","say ""hi"""\r\n')); assert.ok(csv.endsWith('\r\nC,plain,,ok'));
+});
+
+// ---------------------------------------------------------------- 8. colour
+test('dominantColours: a white garment on a white background reports white', () => {
+  const px = new Uint8ClampedArray(4 * 100);
+  for (let i = 0; i < 100; i++) px.set(i < 60 ? [255, 255, 255, 255] : i < 90 ? [244, 244, 244, 255] : [0, 0, 0, 0], i * 4);
+  assert.deepEqual(dominantColours(px, 10, 10), [{ hex: '#ffffff', share: 1 }]);
+  assert.deepEqual(dominantColours(px, 10, 10, 1), [{ hex: '#ffffff', share: 1 }]);
+  assert.deepEqual(dominantColours(px, 10, 10, 0), []);
+  // the most common opaque colour wins, not the first one seen
+  const cream = new Uint8ClampedArray(4 * 100);
+  for (let i = 0; i < 100; i++) cream.set(i < 30 ? [255, 255, 255, 255] : [250, 245, 241, 255], i * 4);
+  assert.deepEqual(dominantColours(cream, 10, 10), [{ hex: '#faf5f1', share: 1 }]);
+  // as soon as there is any real colour the background is ignored again
+  cream.set([200, 0, 0, 255], 0);
+  assert.deepEqual(dominantColours(cream, 10, 10), [{ hex: '#c80000', share: 1 }]);
+});
+test('dominantColours: only pixels with every channel above 240 count as background', () => {
+  const px = new Uint8ClampedArray(4 * 100);
+  for (let i = 0; i < 100; i++) px.set(i < 50 ? [220, 220, 220, 255] : i < 80 ? [200, 0, 0, 255] : [255, 255, 255, 255], i * 4);
+  const d = dominantColours(px, 10, 10);
+  assert.deepEqual(d.map((c) => c.hex), ['#dcdcdc', '#c80000']); assert.ok(Math.abs(d[0].share - 50 / 80) < 1e-9);
+  // 240 is still a colour, 241 is background; one dark channel makes it a colour
+  const edge = new Uint8ClampedArray(4 * 4); edge.set([240, 240, 240, 255, 241, 241, 241, 255, 241, 241, 241, 255, 241, 241, 241, 255]);
+  assert.deepEqual(dominantColours(edge, 2, 2), [{ hex: '#f0f0f0', share: 1 }]);
+  const pastel = new Uint8ClampedArray(4 * 4); pastel.set([255, 255, 200, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255]);
+  assert.deepEqual(dominantColours(pastel, 2, 2), [{ hex: '#ffffc8', share: 1 }]);
+  // alpha: 128 is opaque, 127 is not
+  const alpha = new Uint8ClampedArray(4 * 2); alpha.set([10, 20, 30, 127, 40, 50, 60, 128]);
+  assert.deepEqual(dominantColours(alpha, 2, 1), [{ hex: '#28323c', share: 1 }]);
+});
+test('deltaE returns Infinity instead of throwing when a colour is missing', () => {
+  const lab = hexToLab('#336699');
+  for (const bad of [null, undefined, 'x', 5, {}, [], [1, 2], [1, 'a', 3], [1, 2, NaN]]) { assert.equal(deltaE(bad, lab), Infinity, JSON.stringify(bad)); assert.equal(deltaE(lab, bad), Infinity); }
+  assert.equal(deltaE(null, null), Infinity); assert.equal(deltaE(hexToLab('nope'), lab), Infinity);
+  assert.equal(deltaE(lab, lab), 0);
+  assert.equal(nearestRef('#000000', [{ code: 'bad', name: 'bad', hex: 'zzz' }, null, { code: 'W', name: 'white', hex: '#ffffff' }]).code, 'W');
+});
+
+// ---------------------------------------------------------------- 9. gaps the review found
+test('bumpRevision sets the revision date to today, whatever it was', () => {
+  const p = newPack(); p.revision = 3; p.revisionDate = '2001-02-03';
+  const b = bumpRevision(p);
+  assert.equal(b.revision, 4); assert.equal(b.revisionDate, today()); assert.notEqual(b.revisionDate, '2001-02-03');
+  assert.equal(p.revisionDate, '2001-02-03'); assert.equal(p.revision, 3);
+  const d = new Date(); assert.equal(today(), `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
+  assert.equal(bumpRevision({ revision: 'x' }).revision, 1);
+});
+test('pickBaseSize keeps the current size only while it is in the list', () => {
+  assert.equal(pickBaseSize(['S', 'M', 'L'], 'L'), 'L');
+  assert.equal(pickBaseSize(['S', 'M', 'L'], 'XL'), 'M');           // gone: back to M
+  assert.equal(pickBaseSize(['S', 'M', 'L'], undefined), 'M');
+  assert.equal(pickBaseSize(['36', '38', '40'], 'M'), '38');         // no M: the middle size
+  assert.equal(pickBaseSize(['36', '38', '40', '42'], 'M'), '38');
+  assert.equal(pickBaseSize(['one size'], 'M'), 'one size');
+  assert.equal(pickBaseSize([], 'L'), 'L'); assert.equal(pickBaseSize([], undefined), 'M'); assert.equal(pickBaseSize(null, null), 'M');
+});
+test('reletter and letterFor letter rows A, B, C... in their current order', () => {
+  assert.deepEqual([0, 1, 25, 26, 27, 51, 52, 701, 702].map(letterFor), ['A', 'B', 'Z', 'AA', 'AB', 'AZ', 'BA', 'ZZ', 'AAA']);
+  const rows = [{ id: 1, letter: 'C', name: 'x' }, { id: 2, letter: 'A', name: 'y' }, { id: 3, name: 'z' }, { id: 4, letter: 'A', name: 'w' }];
+  const frozen = JSON.stringify(rows);
+  const out = reletter(rows);
+  assert.deepEqual(out.map((r) => r.letter), ['A', 'B', 'C', 'D']); assert.deepEqual(out.map((r) => r.id), [1, 2, 3, 4]); assert.deepEqual(out.map((r) => r.name), ['x', 'y', 'z', 'w']);
+  assert.equal(JSON.stringify(rows), frozen); assert.deepEqual(reletter(null), []); assert.deepEqual(reletter([]), []);
+  assert.deepEqual(reletter(Array.from({ length: 28 }, () => ({}))).slice(-3).map((r) => r.letter), ['Z', 'AA', 'AB']);
+});

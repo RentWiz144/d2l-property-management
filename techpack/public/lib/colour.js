@@ -33,8 +33,11 @@ export function hexToLab(hex) {
   return rgb ? rgbToLab(rgb) : null;
 }
 
-/** CIE76 colour difference between two Lab triples. */
+const isLab = (v) => Array.isArray(v) && v.length >= 3 && Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]);
+
+/** CIE76 colour difference between two Lab triples; Infinity when either is missing or not a colour. */
 export function deltaE(lab1, lab2) {
+  if (!isLab(lab1) || !isLab(lab2)) return Infinity;
   return Math.hypot(lab1[0] - lab2[0], lab1[1] - lab2[1], lab1[2] - lab2[2]);
 }
 
@@ -48,23 +51,37 @@ const MAX_CANDIDATES = 48;
  * Pixels are bucketed at 4 bits per channel; pixels with alpha < 128 or with every channel
  * above 240 (near-white background) are ignored. Shades of one colour are merged.
  * Returns up to k entries [{hex, share}] sorted by share (share of the counted pixels).
+ * If ignoring the background leaves nothing but the image does have opaque pixels (a white
+ * garment on white), the single most common opaque colour is returned with share 1.
  */
 export function dominantColours(rgbaBytes, width, height, k = 4) {
   const data = rgbaBytes || [];
   const end = Math.min(data.length - (data.length % 4), Math.max(0, Math.floor(width) * Math.floor(height)) * 4 || 0);
+  const count = Math.max(0, Math.floor(Number(k)) || 0);
   const buckets = new Map();
+  const pale = new Map(); // exact near-white colours, in case they are all there is
   let total = 0;
   for (let i = 0; i < end; i += 4) {
     const r = data[i], g = data[i + 1], b = data[i + 2];
     if (data[i + 3] < 128) continue;
-    if (r > 240 && g > 240 && b > 240) continue;
+    if (r > 240 && g > 240 && b > 240) {
+      const exact = (r << 16) | (g << 8) | b;
+      pale.set(exact, (pale.get(exact) || 0) + 1);
+      continue;
+    }
     const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
     let bk = buckets.get(key);
     if (!bk) { bk = { n: 0, r: 0, g: 0, b: 0 }; buckets.set(key, bk); }
     bk.n++; bk.r += r; bk.g += g; bk.b += b;
     total++;
   }
-  if (!total) return [];
+  if (!total) {
+    let best = -1;
+    let bestN = 0;
+    for (const [exact, n] of pale) if (n > bestN) { best = exact; bestN = n; }
+    if (best < 0 || !count) return [];
+    return [{ hex: rgbToHex((best >> 16) & 255, (best >> 8) & 255, best & 255), share: 1 }];
+  }
   const top = [...buckets.values()].sort((a, b) => b.n - a.n).slice(0, MAX_CANDIDATES);
   const groups = [];
   for (const bk of top) {
@@ -73,7 +90,6 @@ export function dominantColours(rgbaBytes, width, height, k = 4) {
     if (g) { g.n += bk.n; g.r += bk.r; g.g += bk.g; g.b += bk.b; }
     else groups.push({ ...bk, lab });
   }
-  const count = Math.max(0, Math.floor(Number(k)) || 0);
   return groups
     .sort((a, b) => b.n - a.n)
     .slice(0, count)
