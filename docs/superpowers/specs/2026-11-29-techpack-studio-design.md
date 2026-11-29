@@ -1,6 +1,6 @@
 # ChoZen Tech Pack Studio — design
 
-Date: 2026-11-29. Status: awaiting owner approval. Nothing is built yet.
+Date: 2026-11-29. Status: approved by owner 2026-11-29, with the additions from the live page below.
 
 ## Intent
 
@@ -178,10 +178,34 @@ as a hosted site; deploying is a separate, owner-approved step (see hard stops).
    not entered by hand.
 7. **Artworks.** Each artwork has an image, name, placement (e.g. left chest), width × height,
    technique (screen print, embroidery, DTG, heat transfer, woven patch), colours, and a note.
-8. **Photos leaving the device (owner's decision, open).** AI features send garment and
+8. **Photos leaving the device (owner decided: allowed where necessary).** AI features send garment and
    model photos to kie.ai, whose image models take a hosted image link. The app shows a
    one-line notice before the first upload. Whether model photos may be sent at all is the
    owner's call.
+
+## Additions from the live page (owner's instruction: add anything missing)
+
+Read 2026-11-29 from kaiworkflows.com/tech-pack, signed-out view, no paid action taken.
+
+1. **Export measurements CSV.** A button that downloads the POM table (letter, name,
+   tolerance, one column per size) as a `.csv` file.
+2. **Construction points on the photo.** Construction points are numbered markers placed on
+   the front and back garment photos (tap to place, drag to move), each tied to its numbered
+   line of text. An "Auto-label points" AI button proposes markers and text for review.
+   They print on their own page: photo with numbered markers beside the numbered list.
+3. **Colours by category.** Each colour has a category (e.g. main body, lining, zip, trim)
+   and a code; the colours page prints a Category | Code table with the swatch-check note.
+4. **Images on labels and artworks.** Labels, tags & packaging accepts images as well as
+   text. (Artworks already do.)
+5. **Print pages.** One section per page, in this order: cover; measurements (flats with
+   lettered lines); measurement points table; materials & details; construction points;
+   colours; labels, tags & packaging; artworks; then the purchase order.
+6. **Reset.** A Reset button that clears the current pack after a confirmation.
+7. **Garment types.** jacket, hoodie, t-shirt, shirt, sweater, dress, skirt, pants, shorts.
+   Default rows for any type start from shoulder, sleeve, body length, chest width, hem width.
+
+Where ours differs on purpose: photos and packs survive a reload (theirs do not), and
+model photos may be sent to the AI service where needed (owner's decision, 2026-11-29).
 
 ## Tests and verification
 
