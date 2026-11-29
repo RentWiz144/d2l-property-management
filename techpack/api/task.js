@@ -1,0 +1,21 @@
+// GET /api/task?id= -> {state: "waiting"|"success"|"fail", imageDataUrl?, error?}
+// One short status check per call; the page polls. Nothing is held open.
+import { HttpError, text } from './_http.js';
+import { route, runAi, taskInfo, fetchResultImage, KieError } from './_kie.js';
+
+export async function handle(body, deps) {
+  return runAi(deps, async () => {
+    const id = body && body.id;
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new HttpError(400, 'A task id is required.');
+    const info = await taskInfo(id, deps);
+    if (info.state === 'fail') {
+      return { status: 200, json: { state: 'fail', error: text(info.failMsg) || 'The AI service could not make this drawing.' } };
+    }
+    if (info.state !== 'success') return { status: 200, json: { state: 'waiting' } };
+    if (!info.resultUrls.length) throw new KieError(200, 'The AI service finished but returned no drawing. Try again.');
+    const imageDataUrl = await fetchResultImage(info.resultUrls[0], deps);
+    return { status: 200, json: { state: 'success', imageDataUrl } };
+  });
+}
+
+export default route({ method: 'GET', handle });
