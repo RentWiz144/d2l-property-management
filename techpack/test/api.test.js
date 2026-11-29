@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, symlink, rm } from 'node:fs/promises';
 
 import { handle as configHandle } from '../api/config.js';
 import { handle as flatHandle } from '../api/flat.js';
@@ -13,22 +13,31 @@ import { handle as taskHandle } from '../api/task.js';
 import { handle as analyzeHandle } from '../api/analyze.js';
 import { handle as measureHandle } from '../api/measure.js';
 import { handle as pointsHandle } from '../api/points.js';
-import { createServer } from '../server.js';
+import flatRoute from '../api/flat.js';
+import analyzeRoute from '../api/analyze.js';
+import { createServer, isLoopbackHost } from '../server.js';
 
 const IMG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==';
 const PNG_BYTES = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+const JPG_BYTES = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1, 2, 3]);
+const WEBP_BYTES = Uint8Array.from([0x52, 0x49, 0x46, 0x46, 4, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 1, 2, 3]);
+// Where a finished drawing is stored: a public host name, not api.kie.ai.
+const RESULT_URL = 'https://tempfile.kie.example/y.png';
+const RESULT_JSON = JSON.stringify({ resultUrls: [RESULT_URL] });
+const NO_PASSCODE = 'Set a passcode on the server before using AI.';
 
-// A fake fetch. `script(url, init, n)` returns {status?, json?, text?, bytes?, type?} or throws.
+// A fake fetch. `script(url, init, n)` returns {status?, json?, text?, bytes?, type?, response?} or throws.
 function fakeFetch(script) {
   const calls = [];
   const fn = async (url, init = {}) => {
-    const call = { url: String(url), method: init.method || 'GET', headers: init.headers || {}, body: undefined };
+    const call = { url: String(url), method: init.method || 'GET', headers: init.headers || {}, body: undefined, redirect: init.redirect, signal: init.signal };
     if (typeof init.body === 'string') {
       try { call.body = JSON.parse(init.body); } catch { call.body = init.body; }
     }
     calls.push(call);
     const r = await script(call.url, call, calls.length - 1);
     const status = r.status ?? 200;
+    if (r.response) return r.response;
     if (r.bytes) return new Response(r.bytes, { status, headers: { 'content-type': r.type || 'image/png' } });
     if (r.text !== undefined) return new Response(r.text, { status });
     return new Response(JSON.stringify(r.json ?? {}), { status, headers: { 'content-type': 'application/json' } });
@@ -37,19 +46,21 @@ function fakeFetch(script) {
   return fn;
 }
 
-// The usual happy kie.ai: upload, create task, vision reply.
-function kie({ vision, record } = {}) {
+// The usual happy kie.ai: upload, create task, vision reply, stored drawing.
+function kie({ vision, record, result } = {}) {
   return fakeFetch((url) => {
     if (url.endsWith('/api/file-base64-upload')) return { json: { code: 200, msg: 'ok', data: { downloadUrl: 'https://files.kie.example/u1.png' } } };
     if (url.endsWith('/api/v1/jobs/createTask')) return { json: { code: 200, msg: 'ok', data: { taskId: 't1' } } };
     if (url.includes('/api/v1/jobs/recordInfo')) return { json: { code: 200, msg: 'ok', data: record } };
     if (url.endsWith('/claude/v1/messages')) return { json: { content: [{ type: 'text', text: vision }] } };
-    if (url === 'https://x/y.png') return { bytes: PNG_BYTES, type: 'image/png' };
+    if (url === RESULT_URL) return result || { bytes: PNG_BYTES, type: 'image/png' };
     throw new Error('unexpected url in test: ' + url);
   });
 }
 
-const env = { KIE_API_KEY: 'k' };
+// TECHPACK_LOCAL is what the local server adds when it listens on this computer only;
+// without it (and without a passcode) the AI routes refuse.
+const env = { KIE_API_KEY: 'k', TECHPACK_LOCAL: '1' };
 
 test('config reports ai false without key', async () => {
   const r = await configHandle({}, { fetch: fakeFetch(() => ({})), env: {} });
@@ -91,7 +102,7 @@ test('flat uploads then creates task', async () => {
   assert.deepEqual(r.json, { taskId: 't1' });
   assert.equal(fetch.calls.length, 2);
   const [up, create] = fetch.calls;
-  assert.equal(up.url, 'https://api.kie.ai/api/file-base64-upload');
+  assert.equal(up.url, 'https://kieai.redpandaai.co/api/file-base64-upload');
   assert.equal(up.method, 'POST');
   assert.equal(up.headers.Authorization, 'Bearer k');
   assert.equal(up.body.uploadPath, 'techpack');
@@ -103,7 +114,7 @@ test('flat uploads then creates task', async () => {
   assert.equal(create.body.model, 'nano-banana-2');
   assert.deepEqual(create.body.input.image_input, ['https://files.kie.example/u1.png']);
   assert.equal(create.body.input.resolution, '2K');
-  assert.equal(create.body.input.output_format, 'png');
+  assert.equal(create.body.input.output_format, 'jpg');
   assert.match(create.body.input.prompt, /back view/);
   assert.match(create.body.input.prompt, /hoodie/);
 });
@@ -149,7 +160,7 @@ test('maps 402 to out-of-credits', async () => {
 });
 
 test('task success returns data url', async () => {
-  const fetch = kie({ record: { state: 'success', resultJson: '{"resultUrls":["https://x/y.png"]}' } });
+  const fetch = kie({ record: { state: 'success', resultJson: RESULT_JSON } });
   const r = await taskHandle({ id: 't1' }, { fetch, env });
   assert.equal(r.status, 200);
   assert.equal(r.json.state, 'success');
@@ -158,7 +169,7 @@ test('task success returns data url', async () => {
   assert.equal(fetch.calls[0].url, 'https://api.kie.ai/api/v1/jobs/recordInfo?taskId=t1');
   assert.equal(fetch.calls[0].headers.Authorization, 'Bearer k');
   // the key is for kie.ai only; it is not sent to the host that stores the image
-  assert.equal(fetch.calls[1].url, 'https://x/y.png');
+  assert.equal(fetch.calls[1].url, RESULT_URL);
   assert.equal(JSON.stringify(fetch.calls[1].headers).includes('Bearer'), false);
 });
 
@@ -195,7 +206,8 @@ test('analyze clamps boxes and normalises garment type', async () => {
     materials: ['Shell: nylon', 7, 'x'.repeat(500), ...Array(20).fill('more')],
     construction: ['Twin needle hem'],
     details: [
-      { label: 'pocket', box: { x: 1.4, y: -0.2, w: 0.5, h: 2 } },
+      { label: 'pocket', box: { x: 0.9, y: -0.2, w: 0.5, h: 2 } },
+      { label: 'off the photo', box: { x: 1.4, y: -0.2, w: 0.5, h: 2 } },
       { label: 'hood', box: { x: 0.5, y: 0.5, w: 0.9, h: 0.2 } },
       { label: 'broken', box: { x: 'left', y: 0, w: 0.1, h: 0.1 } },
       { label: 'no box' },
@@ -213,6 +225,9 @@ test('analyze clamps boxes and normalises garment type', async () => {
   }
   assert.deepEqual(r.json.details.map((d) => d.label), ['pocket', 'hood']);
   assert.ok(r.json.details[0].box.x <= 1);
+  const pocket = r.json.details[0].box;
+  assert.deepEqual([pocket.x, pocket.y, pocket.h], [0.9, 0, 1]);
+  assert.ok(Math.abs(pocket.w - 0.1) < 1e-9);
   assert.equal(r.json.materials.length, 12);
   assert.ok(r.json.materials.every((m) => typeof m === 'string' && m.length <= 200));
   assert.deepEqual(r.json.colours, [{ category: 'main body', description: 'black' }]);
@@ -303,7 +318,7 @@ test('upstream fetch that throws returns 502 in plain words', async () => {
   }
   // the drawing exists but its download fails
   const half = fakeFetch((url) => {
-    if (url.includes('recordInfo')) return { json: { code: 200, data: { state: 'success', resultJson: '{"resultUrls":["https://x/y.png"]}' } } };
+    if (url.includes('recordInfo')) return { json: { code: 200, data: { state: 'success', resultJson: RESULT_JSON } } };
     throw new Error('socket hang up');
   });
   const r = await taskHandle({ id: 't1' }, { fetch: half, env });
@@ -313,19 +328,23 @@ test('upstream fetch that throws returns 502 in plain words', async () => {
 
 // ---- local server -------------------------------------------------------
 
-async function withServer(opts, fn) {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'techpack-public-'));
+// Serves <temp parent>/public. `host` is what the server listens on; requests always
+// go to 127.0.0.1.
+async function withServer({ host = '127.0.0.1', ...opts }, fn) {
+  const parent = await mkdtemp(path.join(os.tmpdir(), 'techpack-test-'));
+  const dir = path.join(parent, 'public');
+  await mkdir(dir);
   await writeFile(path.join(dir, 'index.html'), '<!doctype html><title>ChoZen Tech Pack Studio</title>');
   await writeFile(path.join(dir, 'app.js'), 'export const a = 1;');
   const server = createServer({ publicDir: dir, ...opts });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise((resolve) => server.listen(0, host, resolve));
   const { port } = server.address();
   try {
-    await fn(port);
+    await fn(port, { dir, parent });
   } finally {
     server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
-    await rm(dir, { recursive: true, force: true });
+    await rm(parent, { recursive: true, force: true });
   }
 }
 
@@ -407,7 +426,7 @@ test('body over the size limit returns 413', async () => {
 
 test('key never appears in any response body', async () => {
   const KEY = 'kie-SECRET-9f3a77c1d2';
-  const kenv = { KIE_API_KEY: KEY };
+  const kenv = { KIE_API_KEY: KEY, TECHPACK_LOCAL: '1' };
   const bodies = [];
   const keep = (r) => { bodies.push(JSON.stringify(r.json)); return r; };
   const flatBody = { image: IMG, view: 'front', garmentType: 'jacket' };
@@ -415,7 +434,7 @@ test('key never appears in any response body', async () => {
   keep(await configHandle({}, { fetch: kie(), env: kenv }));
   keep(await flatHandle(flatBody, { fetch: kie(), env: kenv }));
   keep(await flatHandle({}, { fetch: kie(), env: kenv }));
-  keep(await taskHandle({ id: 't1' }, { fetch: kie({ record: { state: 'success', resultJson: '{"resultUrls":["https://x/y.png"]}' } }), env: kenv }));
+  keep(await taskHandle({ id: 't1' }, { fetch: kie({ record: { state: 'success', resultJson: RESULT_JSON } }), env: kenv }));
   keep(await analyzeHandle({ image: IMG }, { fetch: kie({ vision: '{"garmentType":"jacket"}' }), env: kenv }));
   keep(await analyzeHandle({ image: IMG }, { fetch: kie({ vision: 'not json' }), env: kenv }));
   // an upstream that echoes the key back in every error field it has
