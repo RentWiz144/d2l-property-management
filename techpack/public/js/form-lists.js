@@ -3,6 +3,7 @@ import { h } from './dom.js';
 import { uid } from '../lib/pack.js';
 import { hexToRgb, rgbToHex } from '../lib/colour.js';
 import { field, button, fileButton, imageSlot, readImages, thumb, slot, showLen, readLen } from './form-kit.js';
+import { autoColoursPart } from './colours.js';
 
 export const COLOUR_CATEGORIES = ['Main body', 'Secondary', 'Lining', 'Zip', 'Trim', 'Accent'];
 export const ARTWORK_TECHNIQUES = ['Screen print', 'Embroidery', 'DTG', 'Heat transfer', 'Woven patch'];
@@ -45,8 +46,8 @@ export function coloursSection(app) {
   return [
     h('datalist', { id: 'colour-categories' }, COLOUR_CATEGORIES.map((c) => h('option', { value: c }))),
     h('p', { class: 'hint' }, 'Codes are approximate until checked. Confirm every colour against a physical swatch before production.'),
-    // Place for the "detect colours from the front photo" button.
-    slot('auto-colours'),
+    // Detect colours from the front photo (in the browser; nothing is sent anywhere).
+    slot('auto-colours', autoColoursPart(app)),
     colourways.length ? null : h('p', { class: 'empty' }, 'No colourways yet.'),
     colourways.map(card),
     button('Add colourway', {

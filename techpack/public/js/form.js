@@ -2,12 +2,27 @@
 // Typing changes the pack and the preview only; a section is rebuilt when its structure
 // changes (a row added, the size range edited, another pack opened).
 import { h, fill } from './dom.js';
-import { GARMENT_TYPES, parseSizes, packSizes, pickBaseSize, resizeRows, starterRows } from '../lib/pack.js';
-import { field, selectField, button, imageSlot, slot } from './form-kit.js';
+import { GARMENT_TYPES, parseSizes, packSizes, pickBaseSize, resizeRows, starterRows, uid } from '../lib/pack.js';
+import { field, selectField, button, imageSlot, slot, aiButton } from './form-kit.js';
 import { measurementsSection } from './form-measure.js';
 import { coloursSection, artworksSection, imageTiles } from './form-lists.js';
+import { isImage, cropImage } from './images.js';
+import { lineEditor, markerEditor, linesFor, defaultLines, syncLines, nextMarkerNumber, removeMarker, addProposedPoints, appendAiLines } from './overlay.js';
+import { getConfig, requestFlat, analyze, autoPoints, aiHome, aiReady, confirmSend, confirmFlatCost, runAi, setAiStatus } from './ai.js';
 
 const NOT_SET = 'not set';
+const SIDE_NAME = { front: 'Front', back: 'Back' };
+
+// Which side the two picture editors are showing. Not part of the pack.
+const view = { lines: 'front', markers: 'front' };
+// Rebuild form sections without changing the pack (a tab was switched, the AI settings arrived).
+let redraw = () => {};
+
+function tabs(prefix, current, pick) {
+  return h('div', { class: 'tabs', role: 'group', 'aria-label': 'Side' }, ['front', 'back'].map((side) => button(SIDE_NAME[side], {
+    testid: `${prefix}-tab-${side}`, pressed: current === side, onClick: () => pick(side),
+  })));
+}
 
 function headerSection(app) {
   const { header } = app.pack;
@@ -51,7 +66,8 @@ function photosSection(app) {
   const { pack } = app;
   const photo = (side, label) => imageSlot(app, {
     label, testid: `photo-${side}`, image: pack.photos[side], emptyText: 'No photo',
-    onImage: (image) => app.update((p) => { p.photos[side] = image; }, { sections: ['photos'] }),
+    // The marker editor in Construction points is drawn over these photos.
+    onImage: (image) => app.update((p) => { p.photos[side] = image; }, { sections: ['photos', 'construction'] }),
   });
   return [
     selectField('Garment type', {
@@ -61,10 +77,69 @@ function photosSection(app) {
         p.garmentType = type;
         // A table nobody has typed into yet follows the garment type; one with numbers in it is left alone.
         if (!hasValues(p.rows)) p.rows = starterRows(type, packSizes(p));
-      }, { sections: ['photos', 'measurements'] }),
+        syncLines(p);
+      }, { sections: ['photos', 'measurements', 'flats'] }),
     }),
     h('p', { class: 'hint' }, 'Sets the starter measurement rows. A table that already has numbers in it is not replaced.'),
     h('div', { class: 'grid-2' }, photo('front', 'Front photo'), photo('back', 'Back photo')),
+  ];
+}
+
+// ---- technical flats and their dimension lines ---------------------------------------------
+
+/** Draw a flat from the garment photo of that side. Costs AI credits, so it asks first. */
+async function generateFlat(app, side) {
+  const pack = app.pack;
+  const photo = pack.photos?.[side];
+  if (!isImage(photo)) { setAiStatus(`Add a ${side} photo in Garment photos first.`, 'error', 'flats'); return; }
+  if (!aiReady('flats') || !confirmSend() || !confirmFlatCost()) return;
+  // The wait is tied to this pack and this photo: open another pack, reset or change the
+  // photo and the page stops asking for the drawing, so it can never land in the wrong place.
+  const stop = new AbortController();
+  const unsubscribe = app.subscribe((now) => {
+    if (now.id !== pack.id || now.photos?.[side]?.dataUrl !== photo.dataUrl) stop.abort();
+  });
+  await runAi('flats', `Drawing the ${side} flat from the photo. This usually takes under a minute; keep this pack open.`, async () => {
+    const image = { ...(await requestFlat(photo, side, pack.garmentType, null, { signal: stop.signal })), ai: true };
+    if (stop.signal.aborted) throw new DOMException('Stopped.', 'AbortError');
+    app.update((p) => { p.flats[side] = image; syncLines(p); }, { sections: ['flats'] });
+    return `${SIDE_NAME[side]} flat added. It is an AI drawing (estimate): check every seam and pocket against the garment before sending.`;
+  }, `Stopped waiting for the ${side} flat: the pack or its ${side} photo changed. Credits for a drawing already started may still be used.`);
+  unsubscribe();
+}
+
+function linesPart(app) {
+  const { pack } = app;
+  const side = view.lines;
+  const flat = pack.flats?.[side];
+  const hidden = pack.lines?.hidden === true;
+  const stage = h('div', { class: 'editor' });
+  if (!isImage(flat)) {
+    stage.append(h('p', { class: 'empty' }, `Add a ${side} flat above to place its dimension lines.`));
+  } else if (hidden) {
+    stage.append(h('p', { class: 'empty' }, 'The lines are hidden here and in print. They keep their positions.'));
+  } else if (!pack.rows.length) {
+    stage.append(h('p', { class: 'empty' }, 'Add measurement rows to get dimension lines.'));
+  } else {
+    lineEditor(stage, flat, linesFor(pack, side), (lines) => app.update((p) => { p.lines[side] = lines; }));
+  }
+  return [
+    h('h3', { class: 'sub' }, 'Dimension lines'),
+    h('div', { class: 'toolbar' },
+      tabs('lines', side, (next) => { view.lines = next; redraw(['flats']); }),
+      button('Hide lines', {
+        testid: 'lines-hide', pressed: hidden, title: 'Hide the dimension lines here and on the printed flats page',
+        onClick: () => app.update((p) => { p.lines.hidden = !hidden; }, { sections: ['flats'] }),
+      }),
+      button('Reset', {
+        testid: 'lines-reset', kind: 'quiet', title: 'Put every line on this flat back to its starting position',
+        onClick: () => {
+          if (!window.confirm(`Put every line on the ${side} flat back to its starting position?`)) return;
+          app.update((p) => { p.lines[side] = defaultLines(p); }, { sections: ['flats'] });
+        },
+      })),
+    stage,
+    h('p', { class: 'hint' }, 'One red line per measurement row, with the row\'s letter. Drag the round ends to the two points that row measures between (or focus an end and use the arrow keys).'),
   ];
 }
 
@@ -72,17 +147,16 @@ function flatsSection(app) {
   const { pack } = app;
   const flat = (side, label) => imageSlot(app, {
     label, testid: `flat-${side}-upload`, image: pack.flats[side], emptyText: 'No flat',
-    onImage: (image) => app.update((p) => { p.flats[side] = image; }, { sections: ['flats'] }),
-    // Place for this side's "generate from photo" button.
-    extra: slot(`flat-${side}-tools`),
+    onImage: (image) => app.update((p) => { p.flats[side] = image; syncLines(p); }, { sections: ['flats'] }),
+    extra: slot(`flat-${side}-tools`,
+      aiButton('Generate from photo', { testid: `flat-${side}-generate`, onClick: () => generateFlat(app, side) }),
+      pack.flats[side]?.ai === true && h('p', { class: 'hint' }, 'AI drawing (estimate). Check it against the garment.')),
   });
   return [
-    h('p', { class: 'hint' }, 'Upload a black line drawing of each side. They print on the flats page.'),
+    h('p', { class: 'hint' }, 'Upload a black line drawing of each side, or have the AI draw one from the garment photo (uses paid credits; the result is an estimate to check). They print on the flats page.'),
     h('div', { class: 'grid-2' }, flat('front', 'Front flat'), flat('back', 'Back flat')),
-    // Place for the dimension line editor (front/back tabs, hide, reset).
-    slot('lines-editor'),
-    // Place for the AI status line and passcode field.
-    slot('ai-status'),
+    slot('ai-status', aiHome('flats')),
+    slot('lines-editor', linesPart(app)),
   ];
 }
 
@@ -93,21 +167,106 @@ function textArea(app, key, testid, label, hint, rows = 6) {
   });
 }
 
+// ---- materials and details ---------------------------------------------------------------
+
+/** One AI look at the front photo: garment type, material and construction lines, detail close-ups. */
+async function autoDetails(app) {
+  const pack = app.pack;
+  const photo = pack.photos?.front;
+  if (!isImage(photo)) { setAiStatus('Add a front photo in Garment photos first.', 'error', 'materials'); return; }
+  if (!aiReady('materials') || !confirmSend()) return;
+  await runAi('materials', 'Looking at the front photo…', async () => {
+    const found = await analyze(photo, pack.garmentType);
+    // The close-ups are cut out of the real photo at the places the AI named. Nothing is drawn.
+    const tiles = [];
+    for (const d of found.details) {
+      try { tiles.push({ id: uid(), label: `${d.label} (AI estimate)`, image: await cropImage(photo, d.box) }); } catch { /* a box that cannot be cut is left out */ }
+    }
+    if (app.pack.id !== pack.id || app.pack.photos?.front?.dataUrl !== photo.dataUrl) throw new DOMException('Stopped.', 'AbortError');
+    const typed = GARMENT_TYPES.includes(found.garmentType) && !GARMENT_TYPES.includes(pack.garmentType);
+    if (!typed && !found.materials.length && !found.construction.length && !tiles.length) {
+      throw new Error('The AI found nothing it could describe in this photo. Nothing was changed.');
+    }
+    app.update((p) => {
+      if (typed) {
+        p.garmentType = found.garmentType;
+        if (!hasValues(p.rows)) p.rows = starterRows(p.garmentType, packSizes(p));
+        syncLines(p);
+      }
+      p.materialsText = appendAiLines(p.materialsText, found.materials);
+      p.constructionText = appendAiLines(p.constructionText, found.construction);
+      p.details.push(...tiles);
+    }, { sections: ['photos', 'flats', 'measurements', 'materials', 'construction'] });
+    const said = [
+      typed && `garment type set to ${found.garmentType}`,
+      found.materials.length && `${found.materials.length} material line${found.materials.length === 1 ? '' : 's'}`,
+      found.construction.length && `${found.construction.length} construction point${found.construction.length === 1 ? '' : 's'}`,
+      tiles.length && `${tiles.length} close-up${tiles.length === 1 ? '' : 's'} cut from your photo`,
+    ].filter(Boolean).join(', ');
+    return `Added as AI estimates: ${said}. Check each one before sending.`;
+  }, 'Stopped: the pack or its front photo changed while the AI was looking. Nothing was changed.');
+}
+
 function materialsSection(app) {
   return [
     textArea(app, 'materialsText', 'materials', 'Materials', 'One line per material. Start a line with > to print it as a note.'),
-    // Place for the "detect details" button.
-    slot('auto-details'),
+    slot('auto-details',
+      h('div', { class: 'toolbar' }, aiButton('Auto-detect details', { testid: 'auto-details', onClick: () => autoDetails(app) })),
+      h('p', { class: 'hint' }, 'Sends the front photo to the AI, which suggests the garment type, materials, construction points and where the details are. Everything it adds is an estimate. Close-ups are cut from your own photo, never drawn by the AI.')),
+    aiHome('materials'),
     h('h3', { class: 'sub' }, 'Detail close-ups'),
     imageTiles(app, { key: 'details', prefix: 'detail', addTestid: 'add-detail', addLabel: 'Add detail image', section: 'materials', labelText: 'Detail label' }),
+  ];
+}
+
+// ---- construction points and their markers -------------------------------------------------
+
+/** Ask the AI to propose construction points on the photo being shown. They arrive as markers plus text, to review. */
+async function proposePoints(app) {
+  const pack = app.pack;
+  const side = view.markers;
+  const photo = pack.photos?.[side];
+  if (!isImage(photo)) { setAiStatus(`Add a ${side} photo in Garment photos first.`, 'error', 'construction'); return; }
+  if (!aiReady('construction') || !confirmSend()) return;
+  await runAi('construction', `Looking for construction points on the ${side} photo…`, async () => {
+    const { points } = await autoPoints(photo, side, pack.garmentType);
+    if (app.pack.id !== pack.id || app.pack.photos?.[side]?.dataUrl !== photo.dataUrl) throw new DOMException('Stopped.', 'AbortError');
+    if (!points.length) throw new Error('The AI could not see any construction points in this photo. Nothing was changed.');
+    let added = 0;
+    app.update((p) => { added = addProposedPoints(p, side, points); }, { sections: ['construction'] });
+    return `Added ${added} point${added === 1 ? '' : 's'} as AI estimates, each with a marker on the ${side} photo. Move, reword or remove them as needed.`;
+  }, 'Stopped: the pack or its photo changed while the AI was looking. Nothing was changed.');
+}
+
+function markersPart(app) {
+  const { pack } = app;
+  const side = view.markers;
+  const photo = pack.photos?.[side];
+  const stage = h('div', { class: 'editor' });
+  if (!isImage(photo)) {
+    stage.append(h('p', { class: 'empty' }, `Add a ${side} photo in Garment photos to place markers on it.`));
+  } else {
+    markerEditor(stage, photo, pack.markers?.[side] || [], (list, change) => {
+      if (change?.removed !== undefined) app.update((p) => { removeMarker(p, change.removed); }, { sections: ['construction'] });
+      else if (change?.added) app.update((p) => { p.markers[side].push({ n: nextMarkerNumber(p.markers), x: change.added.x, y: change.added.y }); }, { sections: ['construction'] });
+      else app.update((p) => { p.markers[side] = list; });
+    }, { side });
+  }
+  return [
+    h('h3', { class: 'sub' }, 'Markers on the photos'),
+    h('div', { class: 'toolbar' },
+      tabs('markers', side, (next) => { view.markers = next; redraw(['construction']); }),
+      aiButton('Auto-label points', { testid: 'auto-points', onClick: () => proposePoints(app) })),
+    stage,
+    h('p', { class: 'hint' }, 'Click or tap the photo to add the next number. Marker 1 goes with line 1 of the text above, marker 2 with line 2, and so on. Drag a marker to move it. Double-click it, press and hold it, or focus it and press Delete to remove it: the later markers renumber and the text line it had moves to the end.'),
   ];
 }
 
 function constructionSection(app) {
   return [
     textArea(app, 'constructionText', 'construction', 'Construction points', 'One point per line. They are numbered in print.'),
-    // Place for the numbered marker editor over the garment photos.
-    slot('markers-editor'),
+    slot('markers-editor', markersPart(app)),
+    aiHome('construction'),
   ];
 }
 
@@ -157,6 +316,9 @@ export function initForm(root, app) {
 
   const all = SECTIONS.map((s) => s.id);
   render(all);
+  redraw = render;
+  // The AI buttons start disabled; once the server has said whether AI is available, draw them again.
+  getConfig().then(() => render(['flats', 'measurements', 'materials', 'construction']));
   app.subscribe((_pack, change) => {
     const ids = change?.sections === 'all' ? all : (change?.sections || []);
     if (ids.length) render(ids);

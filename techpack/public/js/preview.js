@@ -5,6 +5,7 @@ import { packSizes, pickBaseSize } from '../lib/pack.js';
 import { parseNum } from '../lib/grading.js';
 import { toInches, fmt } from '../lib/units.js';
 import { imageSrc, isImage } from './images.js';
+import { linesFor, renderLines, renderMarkers, constructionItems, numberBadge } from './overlay.js';
 
 const PRODUCT = 'ChoZen Tech Pack Studio';
 const MM = 96 / 25.4;
@@ -79,19 +80,25 @@ function coverSheet(pack) {
 
 // Each image sits in a "stage" that is exactly the image's size, so a later feature can lay
 // an overlay (dimension lines, numbered markers) over it: [data-stage="flat-front"] etc.
-function stage(name, image, label, attrs) {
+function stage(name, image, label, attrs, overlay) {
   return h('figure', { class: 'stage-wrap' },
     isImage(image)
-      ? h('div', { class: 'stage', dataset: { stage: name } }, picture(image, attrs))
+      ? h('div', { class: 'stage', dataset: { stage: name } }, picture(image, attrs), overlay)
       : h('div', { class: 'doc-box' }, `No ${label.toLowerCase()} yet`),
     h('figcaption', null, label));
 }
 
 function flatsSheet(pack) {
+  // One lettered line per measurement row, unless the pack has them hidden.
+  const lined = pack.lines?.hidden !== true && Array.isArray(pack.rows) && pack.rows.length > 0;
+  const flat = (side, label) => {
+    const image = pack.flats?.[side];
+    return stage(`flat-${side}`, image, label, { dataset: { flat: side } }, lined && isImage(image) ? renderLines(image, linesFor(pack, side)) : null);
+  };
   return sheet(pack, 'flats', 'Technical flats',
-    h('div', { class: 'two-up' },
-      stage('flat-front', pack.flats?.front, 'Front flat', { dataset: { flat: 'front' } }),
-      stage('flat-back', pack.flats?.back, 'Back flat', { dataset: { flat: 'back' } })));
+    h('div', { class: 'two-up' }, flat('front', 'Front flat'), flat('back', 'Back flat')),
+    lined && (isImage(pack.flats?.front) || isImage(pack.flats?.back))
+      ? h('p', { class: 'doc-foot' }, 'Letters on the red lines are the points of measure in the measurement table.') : null);
 }
 
 function pomSheets(pack) {
@@ -141,15 +148,26 @@ function materialsSheet(pack) {
 }
 
 function constructionSheet(pack) {
-  const points = lines(pack.constructionText);
+  const items = constructionItems(pack.constructionText);
   const sides = ['front', 'back'].filter((side) => isImage(pack.photos?.[side]));
+  const markersOn = (side) => (Array.isArray(pack.markers?.[side]) ? pack.markers[side] : []);
+  // Numbers that have a marker on a photo that is shown get a filled badge, like the marker.
+  const marked = new Set(sides.flatMap((side) => markersOn(side).map((m) => Number(m.n))));
+  const texted = items.reduce((max, item) => Math.max(max, item.n || 0), 0);
+  const orphans = [...marked].filter((n) => n > texted).sort((a, b) => a - b);
+  const point = (n, body, cls) => h('li', { class: `doc-point${cls ? ` ${cls}` : ''}`, dataset: { point: String(n) } },
+    numberBadge(n, marked.has(n)), ' ', h('span', { class: 'pt-text' }, body));
   return sheet(pack, 'construction', 'Construction points',
     h('div', { class: sides.length ? 'split' : 'split split-one' },
-      sides.length ? h('div', { class: 'two-up two-up-small' },
-        sides.map((side) => stage(`construction-${side}`, pack.photos[side], side === 'front' ? 'Front' : 'Back', { dataset: { construction: side } }))) : null,
+      sides.length ? h('div', { class: sides.length > 1 ? 'two-up two-up-small' : 'one-up' },
+        sides.map((side) => stage(`construction-${side}`, pack.photos[side], side === 'front' ? 'Front' : 'Back', { dataset: { construction: side } },
+          markersOn(side).length ? renderMarkers(pack.photos[side], markersOn(side)) : null))) : null,
       h('div', null,
         h('h2', { class: 'doc-h' }, 'Construction points'),
-        points.length ? h('ol', { class: 'doc-list doc-numbered' }, points.map((p) => h('li', null, p))) : none('No construction points listed.'))));
+        items.length || orphans.length ? h('ol', { class: 'doc-points' },
+          items.map((item) => (item.n ? point(item.n, item.text) : h('li', { class: 'doc-point-note' }, item.note))),
+          orphans.map((n) => point(n, 'No text yet for this marker.', 'is-empty'))) : none('No construction points listed.'),
+        marked.size ? h('p', { class: 'doc-foot' }, 'Numbers in black circles are marked on the photos.') : null)));
 }
 
 function coloursSheet(pack) {

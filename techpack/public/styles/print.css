@@ -67,6 +67,31 @@ body[data-paper="Letter"] { --page-w: 279.4mm; --page-h: 215.9mm; }
 .stage { position: relative; display: inline-block; max-width: 100%; line-height: 0; vertical-align: top; }
 .stage img { max-width: 100%; max-height: 118mm; }
 .two-up-small { gap: 4mm; }
+.one-up .stage img { max-height: 112mm; }
+.doc-points + .doc-foot { margin-top: 3mm; }
+
+/* overlays on a stage: lettered dimension lines on the flats, numbered markers on the photos.
+   Sizes are in mm so they print the same whatever size the picture is. They are drawn, not
+   backgrounds, so they print with "background graphics" off. */
+.stage .ov { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.ov-print .ov-line { stroke: #d0021b; stroke-width: 0.45mm; stroke-linecap: round; }
+.ov-print .ov-end { fill: #d0021b; }
+.ov-print .ov-tag { fill: #fff; stroke: #d0021b; stroke-width: 0.35mm; }
+.ov-print .ov-letter { fill: #d0021b; font: 700 7.5pt "Helvetica Neue", Helvetica, Arial, sans-serif; text-anchor: middle; dominant-baseline: central; }
+.ov-print .ov-pin { fill: #000; stroke: #fff; stroke-width: 0.5mm; }
+.ov-print .ov-pin-no { fill: #fff; font: 700 8pt "Helvetica Neue", Helvetica, Arial, sans-serif; text-anchor: middle; dominant-baseline: central; }
+
+.doc-points { list-style: none; padding: 0; display: grid; gap: 1.8mm; }
+.doc-point { display: grid; grid-template-columns: 6.4mm minmax(0, 1fr); gap: 2.5mm; align-items: start; }
+/* The number badge is a small drawing, so a marked one is solid black even with background graphics off. */
+.pt-no { display: block; width: 6.4mm; height: 6.4mm; overflow: visible; }
+.pt-no circle { fill: #fff; stroke: #000; stroke-width: 0.3mm; }
+.pt-no text { fill: #000; font: 700 8pt "Helvetica Neue", Helvetica, Arial, sans-serif; text-anchor: middle; dominant-baseline: central; }
+.pt-no.is-marked circle { fill: #000; }
+.pt-no.is-marked text { fill: #fff; }
+.pt-text { padding-top: 0.9mm; }
+.doc-point.is-empty .pt-text { color: #444; font-style: italic; }
+.doc-point-note { margin: 1mm 0 0 8.9mm; padding-top: 1.5mm; border-top: 0.2mm solid #000; font-size: 8pt; font-style: italic; }
 .two-up-small .stage img { max-height: 105mm; }
 .two-up-small .doc-box { min-height: 40mm; }
 
@@ -105,7 +130,7 @@ body[data-paper="Letter"] { --page-w: 279.4mm; --page-h: 215.9mm; }
 @media print {
   html, body { display: block !important; height: auto !important; min-height: 0 !important; overflow: visible !important; background: #fff !important; }
   /* Only the sheets print. */
-  .bar, .chrome-rule, .notice, noscript, .form-col, .sheet-caption { display: none !important; }
+  .bar, .chrome-rule, .notice, noscript, .form-col, .sheet-caption, dialog { display: none !important; }
   .work, .preview-col, #preview, .sheet-slot {
     display: block !important; width: auto !important; height: auto !important; overflow: visible !important;
     margin: 0 !important; padding: 0 !important; border: 0 !important; background: none !important;

@@ -3,9 +3,14 @@
 import { h } from './dom.js';
 import { packSizes, pickBaseSize, newRow, reletter, letterFor, starterRows } from '../lib/pack.js';
 import { gradeRow, gradeIssues, parseNum } from '../lib/grading.js';
-import { field, selectField, button, check, slot, showLen, readLen } from './form-kit.js';
+import { field, selectField, button, check, slot, aiButton, showLen, readLen } from './form-kit.js';
+import { syncLines } from './overlay.js';
+import { openFinder } from './finder.js';
+import { aiHome } from './ai.js';
 
 const SEC = { sections: ['measurements'] };
+// Adding, deleting or replacing rows changes the dimension lines too (one line per row).
+const ROWS = { sections: ['measurements', 'flats'] };
 
 function rowCard(app, row, sizes, base) {
   const { unit } = app.pack;
@@ -78,7 +83,7 @@ function rowCard(app, row, sizes, base) {
         onClick: () => {
           const now = app.pack.rows.find((r) => r.id === row.id) || row;
           if (Object.keys(now.values || {}).length && !window.confirm(`Delete row ${L}${now.name ? ` (${now.name})` : ''} and its measurements?`)) return;
-          app.update((p) => { p.rows = reletter(p.rows.filter((r) => r.id !== row.id)); }, SEC);
+          app.update((p) => { p.rows = reletter(p.rows.filter((r) => r.id !== row.id)); syncLines(p); }, ROWS);
         },
       })));
 }
@@ -109,20 +114,23 @@ export function measurementsSection(app) {
   return [
     tools,
     h('p', { class: 'hint' }, `Type the base size, then grade. Each step is the difference from the size before it. Cells you type yourself are marked and kept. Showing ${inches ? 'inches' : 'centimetres'}.`),
-    // Place for the measurement finder (photo of the garment worn, model height).
-    slot('finder'),
+    // The measurement finder: a photo of the garment worn plus the model's height gives estimates to review.
+    slot('finder',
+      h('div', { class: 'toolbar' }, aiButton('Measurement finder', { testid: 'finder-open', onClick: () => openFinder(app) })),
+      h('p', { class: 'hint' }, 'Estimates measurements from a photo of the garment being worn. You review every number before anything is imported.')),
+    aiHome('measurements'),
     sizes.length ? null : h('p', { class: 'empty' }, 'Add sizes to the size range in Header to enter measurements.'),
     h('div', { class: 'poms' }, pack.rows.map((row) => rowCard(app, row, sizes, base))),
     h('div', { class: 'toolbar' },
       button('Add row', {
         testid: 'add-row',
-        onClick: () => app.update((p) => { p.rows = reletter([...p.rows, newRow('', letterFor(p.rows.length), sizes, 1)]); }, SEC),
+        onClick: () => app.update((p) => { p.rows = reletter([...p.rows, newRow('', letterFor(p.rows.length), sizes, 1)]); syncLines(p); }, ROWS),
       }),
       button('Load starter rows', {
         testid: 'starter-rows', kind: 'quiet', title: 'Replace the table with the starter rows for the garment type',
         onClick: () => {
           if (pack.rows.length && !window.confirm('Replace every measurement row with the starter rows for this garment type? Measurements typed so far will be removed.')) return;
-          app.update((p) => { p.rows = starterRows(p.garmentType, sizes); }, SEC);
+          app.update((p) => { p.rows = starterRows(p.garmentType, sizes); syncLines(p); }, ROWS);
         },
       })),
   ];

@@ -3,6 +3,7 @@ import { h, nextId } from './dom.js';
 import { fileToImage, imageSrc, isImage } from './images.js';
 import { parseNum, numToCell } from '../lib/grading.js';
 import { toInches, toCm, fmt } from '../lib/units.js';
+import { aiOffReason } from './ai.js';
 
 /** A stored centimetre value as the text to show in the pack's unit. Text such as "n/a" is shown as typed. */
 export function showLen(v, unit) {
@@ -122,9 +123,21 @@ export function imageSlot(app, opts) {
 }
 
 /**
- * An empty, named place in the form for a later feature to fill
- * (document.querySelector('[data-slot="lines-editor"]')). Takes no room while empty.
+ * A named place in the form for a feature's controls ([data-slot="lines-editor"] and so on).
+ * Section rebuilds wipe it, so the section builder passes the contents in. Takes no room while empty.
  */
-export function slot(name) {
-  return h('div', { class: 'feature-slot', dataset: { slot: name } });
+export function slot(name, ...children) {
+  return h('div', { class: 'feature-slot', dataset: { slot: name } }, children);
+}
+
+/**
+ * A button that starts an AI action. While the server has no AI (or it is not known yet) the
+ * button is disabled and its tooltip says why; the same sentence is in the AI status line.
+ */
+export function aiButton(label, { testid, onClick, kind = '' } = {}) {
+  const off = aiOffReason();
+  return h('button', {
+    type: 'button', class: `btn btn-ai ${kind ? `btn-${kind}` : ''}`.trim(), testid,
+    disabled: !!off, title: off || null, onClick,
+  }, label);
 }

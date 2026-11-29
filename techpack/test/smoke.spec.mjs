@@ -431,8 +431,7 @@ checks.push(
     assert.ok(near(again.x, before.x + 40) && near(again.y, before.y + 25), `after reload at ${again.x},${again.y}`);
   } },
   { name: 'T4 print media: lines are on the flats sheet; "Hide lines" removes them from editor and print (screenshots)', async fn({ page, outDir }) {
-    await page.locator('[data-section="flats"]').scrollIntoViewIfNeeded();
-    await page.locator('[data-section="flats"]').screenshot({ path: path.join(outDir, 'task4-line-editor.png') });
+    await page.locator('[data-slot="lines-editor"]').screenshot({ path: path.join(outDir, 'task4-line-editor.png') });
     const inPrint = async () => {
       await page.emulateMedia({ media: 'print' });
       try {
@@ -660,7 +659,8 @@ checks.push(
     await confirm;
     await page.waitForFunction(() => document.querySelector('[data-page="flats"] img[data-flat="back"]')?.naturalWidth > 0, null, { timeout: 15000 });
     assert.equal(asked, 2);
-    assert.match(await aiStatus(page), /back flat/i);
+    assert.match(await aiStatus(page), /back flat.*estimate/i);
+    assert.match(await page.textContent('[data-slot="flat-back-tools"]'), /AI drawing \(estimate\)/);
     await page.click(tid('lines-tab-back'));
     await page.waitForSelector(tid('line-A-a'), { state: 'attached' });
     assert.equal(await lineHandles(page), 10);
@@ -684,7 +684,7 @@ checks.push(
     assert.equal(await page.inputValue(tid('colour-0-0-category')), 'Main body');
     assert.match(await page.inputValue(tid('colour-0-0-code')), /^CZ-(NAVY|BLUE|INDIGO|MIDNIGHT)/, 'the navy body is the main colour');
     assert.equal(state.calls.length, calls, 'colour detection made a server call');
-    await page.waitForFunction(() => /approx\./.test(document.querySelector('[data-page="colours"] tbody')?.textContent || ''));
+    await page.waitForFunction(() => /approx\./.test(document.querySelector('[data-page="colours"] .doc-table tbody')?.textContent || ''));
     await page.locator('[data-section="colours"]').scrollIntoViewIfNeeded();
     await page.locator('[data-section="colours"]').screenshot({ path: path.join(outDir, 'task4-colours.png') });
   } },
