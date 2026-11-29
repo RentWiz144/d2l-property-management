@@ -19,35 +19,41 @@ const SYSTEM = [
   'Each string is one short line, under 200 characters.',
 ].join('\n');
 
+// Smallest side a detail box may have once it is fitted inside the photo. Anything
+// thinner cannot be seen or picked up on the page.
+const MIN_BOX_SIDE = 0.02;
+
+// The box fitted inside the photo, or null if it is not a box or too thin to use.
 export function cleanBox(box) {
   if (!box || typeof box !== 'object') return null;
   const [x, y, w, h] = ['x', 'y', 'w', 'h'].map((k) => number(box[k]));
   if ([x, y, w, h].some((v) => v === null)) return null;
   const cx = clamp01(x);
   const cy = clamp01(y);
-  return { x: cx, y: cy, w: Math.min(clamp01(w), 1 - cx), h: Math.min(clamp01(h), 1 - cy) };
+  const cw = Math.min(clamp01(w), 1 - cx);
+  const ch = Math.min(clamp01(h), 1 - cy);
+  if (cw < MIN_BOX_SIDE || ch < MIN_BOX_SIDE) return null;
+  return { x: cx, y: cy, w: cw, h: ch };
 }
 
 export function cleanAnalysis(raw) {
   const type = typeof raw.garmentType === 'string' ? raw.garmentType.trim().toLowerCase() : '';
-  const details = [];
-  for (const d of list(raw.details)) {
+  const details = list(raw.details, (d) => {
     const label = text(d.label);
     const box = cleanBox(d.box);
-    if (label && box) details.push({ label, box });
-  }
-  const colours = [];
-  for (const c of list(raw.colours)) {
+    return label && box ? { label, box } : null;
+  });
+  const colours = list(raw.colours, (c) => {
     const category = text(c.category);
     const description = text(c.description);
-    if (category || description) colours.push({ category, description });
-  }
+    return category || description ? { category, description } : null;
+  });
   return {
     garmentType: GARMENT_TYPES.includes(type) ? type : 'not set',
     materials: textList(raw.materials),
     construction: textList(raw.construction),
-    details: details.slice(0, 12),
-    colours: colours.slice(0, 12),
+    details,
+    colours,
   };
 }
 

@@ -1,11 +1,19 @@
 // The only file that reads the kie.ai key. It is used for the Authorization header of
-// calls to api.kie.ai and nowhere else: never logged, never put in a response or an error.
+// calls to the two kie.ai hosts below and nowhere else: never logged, never put in a
+// response or an error.
+import { isIP } from 'node:net';
 import { HttpError, readJson, send, query, parseImage } from './_http.js';
 
-const BASE = 'https://api.kie.ai';
+// Tasks, task status, credit and the vision model.
+const API_BASE = 'https://api.kie.ai';
+// File upload is a separate kie.ai service on its own host; the same path on
+// api.kie.ai answers 404 (checked 2026-11-29). Same key, same request body.
+const UPLOAD_BASE = 'https://kieai.redpandaai.co';
 const SHORT_MS = 25_000; // upload, create task, task status
 const LONG_MS = 50_000; // one vision reply; hosted functions stop at 60 s
-const MAX_RESULT_BYTES = 12e6;
+// A finished drawing goes back to the page as base64 inside JSON (4/3 the size), and a
+// hosted function may answer with about 4.5 MB at most.
+const MAX_RESULT_BYTES = 3_000_000;
 
 export const GARMENT_TYPES = ['jacket', 'hoodie', 't-shirt', 'shirt', 'sweater', 'dress', 'skirt', 'pants', 'shorts'];
 export const FLAT_COST_NOTE = 'about 8 credits per drawing at 2K; check kie.ai for the current price';
@@ -41,14 +49,27 @@ function sameText(a, b) {
   return diff === 0;
 }
 
+export const NO_PASSCODE = 'Set a passcode on the server before using AI.';
+
+// True when no passcode is set and the server is not marked as local. AI costs money
+// per call, so a server other people can reach must not run it without a passcode.
+// TECHPACK_LOCAL is "1" only when server.js adds it, for a server listening on this
+// computer alone; it is not read from the process environment.
+export function passcodeMissing(env) {
+  return !(env && env.TECHPACK_PASSCODE) && !(env && env.TECHPACK_LOCAL === '1');
+}
+
+// With a passcode set, the x-techpack-passcode header must equal it. With none set,
+// only a local server passes.
 export function checkPasscode(req, env) {
   const want = env && env.TECHPACK_PASSCODE;
-  if (!want) return true;
+  if (!want) return !passcodeMissing(env);
   const got = req && req.headers ? req.headers['x-techpack-passcode'] : undefined;
   return typeof got === 'string' && sameText(got, String(want));
 }
 
-// What the handlers use when nothing is injected (tests inject their own).
+// What the handlers use when nothing is injected (tests inject their own, and the local
+// server adds TECHPACK_LOCAL). A hosted function gets exactly this: no TECHPACK_LOCAL.
 export function defaultDeps() {
   return {
     fetch: globalThis.fetch,
@@ -56,10 +77,10 @@ export function defaultDeps() {
   };
 }
 
-async function call(path, { method = 'GET', body, timeout = SHORT_MS }, deps) {
+async function call(path, { method = 'GET', body, timeout = SHORT_MS, base = API_BASE }, deps) {
   let res;
   try {
-    res = await deps.fetch(BASE + path, {
+    res = await deps.fetch(base + path, {
       method,
       headers: { Authorization: `Bearer ${deps.env.KIE_API_KEY}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
@@ -91,7 +112,7 @@ export async function uploadImage(dataUrl, deps) {
   const img = parseImage(dataUrl);
   if (!img) throw new HttpError(400, 'A photo is required (PNG, JPEG or WebP).');
   const fileName = `techpack-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${EXT[img.mediaType]}`;
-  const json = await call('/api/file-base64-upload', { method: 'POST', body: { base64Data: dataUrl, uploadPath: 'techpack', fileName } }, deps);
+  const json = await call('/api/file-base64-upload', { method: 'POST', base: UPLOAD_BASE, body: { base64Data: dataUrl, uploadPath: 'techpack', fileName } }, deps);
   const url = json.data && json.data.downloadUrl;
   if (typeof url !== 'string' || !url) throw new KieError(200, UNREADABLE);
   return url;
@@ -100,7 +121,8 @@ export async function uploadImage(dataUrl, deps) {
 export async function createImageTask(prompt, imageUrl, deps) {
   const json = await call('/api/v1/jobs/createTask', {
     method: 'POST',
-    body: { model: 'nano-banana-2', input: { prompt, image_input: [imageUrl], aspect_ratio: 'auto', resolution: '2K', output_format: 'png' } },
+    // jpg, not png: a 2K line drawing as png can be too large to send back to the page.
+    body: { model: 'nano-banana-2', input: { prompt, image_input: [imageUrl], aspect_ratio: 'auto', resolution: '2K', output_format: 'jpg' } },
   }, deps);
   const taskId = json.data && json.data.taskId;
   if (typeof taskId !== 'string' || !taskId) throw new KieError(200, UNREADABLE);
@@ -122,23 +144,86 @@ export async function taskInfo(taskId, deps) {
   return { state: typeof data.state === 'string' ? data.state : 'waiting', resultUrls, failMsg: typeof data.failMsg === 'string' ? data.failMsg : '' };
 }
 
+// The address of a finished drawing, if it is https on an ordinary public host name.
+// The address comes from upstream, so it is not trusted: an IP address, "localhost" or a
+// bare name with no dot could point this server at itself or at the network it sits in.
+function resultUrl(value) {
+  if (typeof value !== 'string') return null;
+  let url;
+  try {
+    url = new URL(value); // also turns 2130706433, 0x7f.1 and 127.1 into 127.0.0.1
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:') return null;
+  const host = url.hostname.toLowerCase().replace(/\.+$/, '');
+  if (host.startsWith('[') || isIP(host)) return null;
+  if (!host.includes('.')) return null;
+  if (host === 'localhost' || host.endsWith('.localhost')) return null;
+  return url;
+}
+
+// The body as one Buffer, or an error as soon as it is known to be over the limit.
+// Read piece by piece so an oversized or endless body is never held in memory.
+async function readCapped(res, limit) {
+  if (!res.body) throw new Error('no body');
+  if (Number(res.headers.get('content-length')) > limit) {
+    await res.body.cancel().catch(() => {});
+    throw new Error('too large');
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) {
+      await reader.cancel().catch(() => {});
+      throw new Error('too large');
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks, size);
+}
+
+// image/jpeg, image/png or image/webp, otherwise null. The type the host declares
+// decides; only when it declares none (or just "bytes") is the file itself looked at.
+function imageType(declared, bytes) {
+  const type = String(declared || '').split(';')[0].trim().toLowerCase();
+  if (type === 'image/jpeg' || type === 'image/jpg') return 'image/jpeg';
+  if (type === 'image/png' || type === 'image/webp') return type;
+  if (type && type !== 'application/octet-stream' && type !== 'binary/octet-stream') return null;
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (bytes.length >= 12 && bytes.toString('latin1', 0, 4) === 'RIFF' && bytes.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
+  return null;
+}
+
 // Downloads a finished drawing and returns it as a data URL. The key is not sent:
-// the file lives on a storage host, not on api.kie.ai.
+// the file lives on a storage host, not on api.kie.ai. Redirects are refused, so the
+// host that was checked is the host that answers.
 export async function fetchResultImage(url, deps) {
   const failed = new KieError(0, 'The drawing was made but could not be downloaded. Try again.');
-  if (typeof url !== 'string' || !url.startsWith('https://')) throw failed;
+  const target = resultUrl(url);
+  if (!target) throw failed;
+  // One signal for both ways of giving up: too slow, or too large.
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), SHORT_MS);
   let res;
   let bytes;
   try {
-    res = await deps.fetch(url, { signal: AbortSignal.timeout(SHORT_MS) });
+    res = await deps.fetch(target.href, { redirect: 'error', signal: stop.signal });
     if (!res.ok) throw failed;
-    bytes = Buffer.from(await res.arrayBuffer());
+    bytes = await readCapped(res, MAX_RESULT_BYTES);
   } catch {
+    stop.abort(); // drop the connection: nothing more is wanted from it
     throw failed;
+  } finally {
+    clearTimeout(timer);
   }
-  if (!bytes.length || bytes.length > MAX_RESULT_BYTES) throw failed;
-  const declared = String(res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-  const type = /^image\/(png|jpeg|webp)$/.test(declared) ? declared : 'image/png';
+  const type = bytes.length ? imageType(res.headers.get('content-type'), bytes) : null;
+  if (!type) throw failed;
   return `data:${type};base64,${bytes.toString('base64')}`;
 }
 
@@ -186,16 +271,17 @@ export async function visionJson(system, userText, dataUrl, deps) {
 // 503 / 401 answer when AI may not be used, otherwise null.
 export function gate(deps) {
   if (!kieEnabled(deps.env)) return { status: 503, json: { error: 'AI is not set up on this server.' } };
+  if (passcodeMissing(deps.env)) return { status: 401, json: { error: NO_PASSCODE } };
   if (!checkPasscode({ headers: deps.headers || {} }, deps.env)) return { status: 401, json: { error: 'Passcode required.' } };
   return null;
 }
 
-// Belt and braces: if text that came from upstream ever carried the key, blank it.
-function scrub(result, env) {
-  const key = env && env.KIE_API_KEY;
-  const error = result && result.json && result.json.error;
-  if (!key || String(key).length < 8 || typeof error !== 'string' || !error.includes(key)) return result;
-  return { status: result.status, json: { ...result.json, error: error.split(key).join('[hidden]') } };
+// Text that came from upstream, with the key blanked wherever it appears, whatever
+// its length. Call it on the whole text, before anything shortens it.
+export function hideKey(value, env) {
+  if (typeof value !== 'string') return '';
+  const key = env && env.KIE_API_KEY ? String(env.KIE_API_KEY) : '';
+  return key ? value.split(key).join('[hidden]') : value;
 }
 
 // Runs the body of an AI route and turns every expected failure into {status, json}.
@@ -203,7 +289,7 @@ export async function runAi(deps, fn) {
   const refused = gate(deps);
   if (refused) return refused;
   try {
-    return scrub(await fn(), deps.env);
+    return await fn();
   } catch (err) {
     if (err instanceof KieError) return { status: 502, json: { error: err.userMessage } };
     if (err instanceof HttpError) return { status: err.status, json: { error: err.message } };

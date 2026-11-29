@@ -5,12 +5,12 @@ import { fileURLToPath } from 'node:url';
 
 import {
   GARMENT_TYPES, DEFAULT_SIZES, parseSizes, newPack, starterRows, resizeRows,
-  bumpRevision, serializePack, parsePack,
+  bumpRevision, serializePack, parsePack, pickBaseSize, reletter, letterFor, newRow, packSizes, today,
 } from '../public/lib/pack.js';
-import { parseNum, gradeRow } from '../public/lib/grading.js';
+import { parseNum, gradeRow, gradeIssues } from '../public/lib/grading.js';
 import { toInches, toCm, fmt } from '../public/lib/units.js';
 import { measurementsCsv } from '../public/lib/csv.js';
-import { newPO, poTotals, issuePO, poView } from '../public/lib/po.js';
+import { newPO, poTotals, issuePO, poView, parseQty, parseMoney } from '../public/lib/po.js';
 import { hexToLab, deltaE, dominantColours, nearestRef } from '../public/lib/colour.js';
 import { COLOUR_REF } from '../public/lib/colour-ref.js';
 
@@ -23,19 +23,20 @@ test('resizeRows keeps values by size name', () => { const r=[{values:{S:'50',M:
   const out=resizeRows(r,['S','M','L'],['M','L','XL']); assert.deepEqual(out[0].values,{M:'52',L:'54'}); assert.equal(out[0].manual.M,true); });
 test('parseNum handles comma, blank and text', () => { assert.equal(parseNum('12,5'),12.5); assert.equal(parseNum(''),null); assert.equal(parseNum('n/a'),null); assert.equal(parseNum(7),7); });
 test('gradeRow steps per interval, keeps manual', () => { const sizes=['S','M','L','XL','2XL'];
-  const row={values:{M:'54',XL:'61'},manual:{M:true,XL:true},steps:{S:2,L:2,XL:3,'2XL':3}};
+  const row={values:{M:'54',XL:'61'},manual:{M:true,XL:true},steps:{M:2,L:2,XL:3,'2XL':3}};
   const g=gradeRow(row,sizes,'M'); assert.deepEqual(g.values,{S:'52',M:'54',L:'56',XL:'61','2XL':'64'}); });
 test('gradeRow noGrade copies base', () => { const g=gradeRow({values:{M:'15'},manual:{M:true},steps:{},noGrade:true},['S','M','L'],'M'); assert.deepEqual(g.values,{S:'15',M:'15',L:'15'}); });
 test('gradeRow with empty base leaves cells empty, never NaN', () => { const g=gradeRow({values:{},manual:{},steps:{L:2}},['M','L'],'M'); assert.ok(!JSON.stringify(g).includes('NaN')); });
 test('units round trip', () => { assert.equal(fmt(toInches(2.54),'in'),'1.00'); assert.equal(fmt(null,'cm'),''); });
 test('csv quotes and has one column per size', () => { const p=newPack(); p.rows[0].name='CHEST, WIDTH'; p.rows[0].values.M='54';
-  const lines=measurementsCsv(p).split('\r\n'); assert.equal(lines[0],'POM,Measurement (cm),Tol +/-,XS,S,M,L,XL,2XL,3XL'); assert.ok(lines[1].startsWith('A,"CHEST, WIDTH",')); });
+  const lines=measurementsCsv(p).split('\r\n'); assert.equal(lines[0],'\uFEFFPOM,Measurement (cm),Tol +/-,XS,S,M,L,XL,2XL,3XL'); assert.ok(lines[1].startsWith('A,"CHEST, WIDTH",')); });
 test('pack round trip and rejection', () => { const p=newPack(); assert.deepEqual(parsePack(serializePack(p)),p); assert.throws(()=>parsePack('{"a":1}'),/Not a ChoZen tech pack file/); assert.throws(()=>parsePack('nope'),/Not a ChoZen tech pack file/); });
 test('poTotals', () => { const p=newPack(); p.colourways=[{id:'c1',name:'Black',colours:[]},{id:'c2',name:'Silver',colours:[]}];
   const po=newPO(p,'PO-001'); po.qty={c1:{S:10,M:20},c2:{M:5}}; po.price={c1:12.5,c2:14};
   const t=poTotals(po,p); assert.equal(t.units,35); assert.equal(t.amount,445); assert.equal(t.bySize.M,25); assert.equal(t.byColourway.c1.amount,375); });
 test('issuePO freezes a snapshot', () => { const p=newPack(); p.header.styleNumber='CZ-1'; p.colourways=[{id:'c1',name:'Black',colours:[]}];
-  const po=issuePO(newPO(p,'PO-001'),p); p.colourways[0].name='Renamed'; p.header.sizeRange='S, M';
+  const d=newPO(p,'PO-001'); d.qty={c1:{M:1}};
+  const po=issuePO(d,p); p.colourways[0].name='Renamed'; p.header.sizeRange='S, M';
   const v=poView(po,p); assert.equal(v.colourways[0].name,'Black'); assert.equal(v.sizes.length,7); assert.equal(po.packRevision,1); assert.equal(po.status,'issued'); });
 test('nearestRef picks the closest', () => { const ref=[{code:'A',name:'black',hex:'#000000'},{code:'B',name:'white',hex:'#ffffff'}]; assert.equal(nearestRef('#111111',ref).code,'A'); });
 test('dominantColours ignores white background', () => { const px=new Uint8ClampedArray(4*100); for(let i=0;i<100;i++){const c=i<70?[255,255,255]:[200,0,0]; px.set([...c,255],i*4);} const d=dominantColours(px,10,10,2); assert.equal(d[0].hex.toLowerCase(),'#c80000'); });
@@ -66,12 +67,16 @@ test('resizeRows tolerates rows with missing maps', () => {
 });
 test('resize then grade: surviving manual cells stay put, new sizes are filled', () => {
   const sizes = ['S', 'M', 'L'];
-  let row = gradeRow({ values: { M: '52', L: '57' }, manual: { M: true, L: true }, steps: { S: 2, L: 2 } }, sizes, 'M');
+  let row = gradeRow({ values: { M: '52', L: '57' }, manual: { M: true, L: true }, steps: { M: 2, L: 2 } }, sizes, 'M');
   const next = ['S', 'M', 'L', 'XL'];
   [row] = resizeRows([row], sizes, next);
   row = gradeRow(row, next, 'M');
   assert.equal(row.values.S, '50'); assert.equal(row.values.M, '52'); assert.equal(row.values.L, '57');
-  assert.equal(parseNum(row.values.XL) > 57, true);
+  // the added size has no step yet: its cell stays empty and is reported, nothing is guessed
+  assert.equal('XL' in row.values, false);
+  assert.deepEqual(gradeIssues(row, next, 'M'), [{ size: 'XL', reason: 'no step' }]);
+  row = gradeRow({ ...row, steps: { ...row.steps, XL: 3 } }, next, 'M');
+  assert.equal(row.values.XL, '60');
   noNaN(row);
 });
 
@@ -83,7 +88,7 @@ test('parseNum edge cases', () => {
 test('gradeRow never yields NaN for text, comma or blank cells', () => {
   const sizes = ['XS', 'S', 'M', 'L', 'XL'];
   // comma base grades correctly
-  const a = gradeRow({ values: { M: '12,5' }, manual: { M: true }, steps: { S: '0,5', L: 0.5 } }, sizes, 'M');
+  const a = gradeRow({ values: { M: '12,5' }, manual: { M: true }, steps: { M: '0,5', L: 0.5 } }, sizes, 'M');
   assert.equal(a.values.S, '12'); assert.equal(a.values.L, '13'); assert.equal(a.values.M, '12,5'); noNaN(a);
   // text base: nothing computed
   const b = gradeRow({ values: { M: 'n/a', L: '9' }, manual: { M: true }, steps: {} }, sizes, 'M');
@@ -91,9 +96,9 @@ test('gradeRow never yields NaN for text, comma or blank cells', () => {
   // a hand-typed text cell in the chain is kept and does not poison its neighbours
   const c = gradeRow({ values: { M: '50', L: 'n/a' }, manual: { M: true, L: true }, steps: { L: 2, XL: 2 } }, sizes, 'M');
   assert.equal(c.values.L, 'n/a'); assert.equal(c.values.XL, '54'); noNaN(c);
-  // bad step values fall back instead of producing NaN
-  const d = gradeRow({ values: { M: '50' }, manual: {}, steps: { L: 'abc', S: '' } }, sizes, 'M');
-  assert.notEqual(parseNum(d.values.L), null); assert.notEqual(parseNum(d.values.S), null); noNaN(d);
+  // bad step values leave the cell empty instead of producing NaN or a guessed number
+  const d = gradeRow({ values: { M: '50' }, manual: {}, steps: { L: 'abc', M: '' } }, sizes, 'M');
+  assert.equal('L' in d.values, false); assert.equal('S' in d.values, false); noNaN(d);
   // base size not in the size list: unchanged, no throw
   const e = gradeRow({ values: { M: '50' }, manual: {}, steps: {} }, ['S', 'L'], 'M');
   assert.deepEqual(e.values, { M: '50' });
@@ -122,19 +127,19 @@ test('csv: text, comma-decimal and blank cells, in cm and inches', () => {
   p.rows[1].name = 'SLEEVE "RAGLAN"\nfrom neck'; p.rows[1].tol = '0,5';
   const cm = measurementsCsv(p); noNaN(cm);
   const l1 = cm.split('\r\n')[1].split(',');
-  assert.deepEqual(l1.slice(3), ['', 'n/a', '12.5', '54', '', '', '']);
+  assert.deepEqual(l1.slice(3), ['', 'n/a', '12.5', '54.0', '', '', '']);
   assert.ok(cm.includes('"SLEEVE ""RAGLAN""\nfrom neck"'));
   for (const line of [cm.split('\r\n')[0], cm.split('\r\n')[1]]) assert.equal(line.split(',').length, 10);
   p.unit = 'in';
   const inch = measurementsCsv(p); noNaN(inch);
-  assert.equal(inch.split('\r\n')[0], 'POM,Measurement (in),Tol +/-,XS,S,M,L,XL,2XL,3XL');
+  assert.equal(inch.split('\r\n')[0], '\uFEFFPOM,Measurement (in),Tol +/-,XS,S,M,L,XL,2XL,3XL');
   assert.deepEqual(inch.split('\r\n')[1].split(',').slice(3), ['', 'n/a', '4.92', '21.26', '', '', '']);
 });
 test('csv follows an edited size range and survives an empty pack', () => {
   const p = newPack(); p.header.sizeRange = 'L, S'; p.rows[0].values = { S: '50', M: '52', L: '54' };
   const lines = measurementsCsv(p).split('\r\n');
-  assert.equal(lines[0], 'POM,Measurement (cm),Tol +/-,L,S'); assert.ok(lines[1].endsWith(',54,50'));
-  p.rows = []; assert.equal(measurementsCsv(p), 'POM,Measurement (cm),Tol +/-,L,S');
+  assert.equal(lines[0], '\uFEFFPOM,Measurement (cm),Tol +/-,L,S'); assert.ok(lines[1].endsWith(',54.0,50.0'));
+  p.rows = []; assert.equal(measurementsCsv(p), '\uFEFFPOM,Measurement (cm),Tol +/-,L,S');
 });
 
 // Review Focus 4: issued PO after the pack changes
@@ -228,7 +233,7 @@ test('serializePack envelope; parsePack rejects wrong shapes and fills gaps', ()
   const p = newPack(); const env = JSON.parse(serializePack(p));
   assert.equal(env.format, 'chozen-techpack'); assert.equal(env.version, 1);
   for (const bad of ['', 'null', '[]', '42', '"x"', '{"format":"chozen-techpack","version":1}', '{"format":"chozen-techpack","version":1,"pack":[]}',
-    '{"format":"other","version":1,"pack":{}}', '{"format":"chozen-techpack","version":2,"pack":{}}', undefined, null, {}]) {
+    '{"format":"other","version":1,"pack":{}}', '{"format":"chozen-techpack","version":0,"pack":{}}', '{"format":"chozen-techpack","version":"1","pack":{}}', undefined, null, {}]) {
     assert.throws(() => parsePack(bad), /Not a ChoZen tech pack file/, String(bad));
   }
   // a hand-trimmed file still opens with safe defaults
@@ -237,7 +242,7 @@ test('serializePack envelope; parsePack rejects wrong shapes and fills gaps', ()
   assert.deepEqual(partial.rows, []); assert.deepEqual(partial.pos, []); assert.deepEqual(partial.lines, { front: [], back: [] }); assert.equal(partial.unit, 'cm');
   // a full pack with content round-trips exactly
   const full = newPack(); full.colourways = [{ id: 'c1', name: 'Black / Chrome', colours: [{ category: 'zip', code: 'CZ-SILVER-01', hex: '#c3cad4' }] }];
-  full.rows[0].values = { M: '12,5', L: 'n/a' }; full.pos = [issuePO(newPO(full, 'PO-1'), full)];
+  full.rows[0].values = { M: '12,5', L: 'n/a' }; const fd = newPO(full, 'PO-1'); fd.qty = { c1: { M: '1,000' } }; fd.price = { c1: '9,99' }; full.pos = [issuePO(fd, full), newPO(full, 'PO-2')];
   assert.deepEqual(parsePack(serializePack(full)), full);
 });
 
@@ -268,7 +273,8 @@ test('dominantColours: order, shares, alpha and degenerate input', () => {
   assert.ok(Math.abs(d[0].share - 50 / 70) < 1e-9); assert.ok(Math.abs(d[1].share - 20 / 70) < 1e-9);
   assert.equal(dominantColours(px, 10, 10, 1).length, 1);
   assert.deepEqual(dominantColours(new Uint8ClampedArray(0), 0, 0), []);
-  assert.deepEqual(dominantColours(new Uint8ClampedArray(400).fill(255), 10, 10), []);
+  assert.deepEqual(dominantColours(new Uint8ClampedArray(400).fill(255), 10, 10), [{ hex: '#ffffff', share: 1 }]);
+  assert.deepEqual(dominantColours(new Uint8ClampedArray(400), 10, 10), []); // fully transparent
   // shaded versions of one colour collapse into one result rather than filling every slot
   const sh = new Uint8ClampedArray(4 * 100);
   for (let i = 0; i < 100; i++) sh.set(i < 40 ? [20, 20, 20, 255] : i < 80 ? [12, 12, 12, 255] : [200, 0, 0, 255], i * 4);

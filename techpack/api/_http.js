@@ -9,6 +9,7 @@ export class HttpError extends Error {
 
 const TOO_BIG = 'That upload is too large for the server. Use a smaller photo.';
 const BAD_JSON = 'The request was not valid JSON.';
+const UNREADABLE = 'That request could not be read.';
 
 function parse(text) {
   if (!text.trim()) return {};
@@ -24,9 +25,15 @@ function parse(text) {
 
 // Reads a JSON object body. Works when the host has already parsed it onto req.body
 // (Vercel) and when the body is still a stream (local server). Over the limit -> 413.
-export async function readJson(req, limitBytes = 8e6) {
+export async function readJson(req, limitBytes = 4e6) {
   const announced = Number(req.headers?.['content-length']);
-  const body = req.body;
+  let body;
+  try {
+    // On Vercel this is a getter that parses on first use and throws on malformed JSON.
+    body = req.body;
+  } catch {
+    throw new HttpError(400, UNREADABLE);
+  }
   if (body !== undefined && body !== null) {
     if (announced > limitBytes) throw new HttpError(413, TOO_BIG);
     if (Buffer.isBuffer(body) || typeof body === 'string') {
@@ -110,13 +117,34 @@ export function text(value, max = 200) {
   return value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
+// Model output is looked at this far and no further, however long the array is.
+const MAX_INPUT_ITEMS = 200;
+
+// The first `maxItems` non-empty lines among the first 200 entries.
 export function textList(value, maxItems = 12) {
-  if (!Array.isArray(value)) return [];
-  return value.map((v) => text(v)).filter(Boolean).slice(0, maxItems);
+  const out = [];
+  if (!Array.isArray(value)) return out;
+  const end = Math.min(value.length, MAX_INPUT_ITEMS);
+  for (let i = 0; i < end && out.length < maxItems; i++) {
+    const line = text(value[i]);
+    if (line) out.push(line);
+  }
+  return out;
 }
 
-export function list(value, maxItems = 12) {
-  return Array.isArray(value) ? value.filter((v) => v && typeof v === 'object' && !Array.isArray(v)).slice(0, maxItems * 4) : [];
+// The first `maxItems` valid entries among the first 200. `clean(entry)` returns the
+// tidied entry, or a falsy value to leave it out; entries that are not objects are skipped.
+export function list(value, clean, maxItems = 12) {
+  const out = [];
+  if (!Array.isArray(value)) return out;
+  const end = Math.min(value.length, MAX_INPUT_ITEMS);
+  for (let i = 0; i < end && out.length < maxItems; i++) {
+    const v = value[i];
+    if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+    const item = clean(v);
+    if (item) out.push(item);
+  }
+  return out;
 }
 
 // A finite number from a number or a plain numeric string ("71.5", "71,5"); otherwise null.

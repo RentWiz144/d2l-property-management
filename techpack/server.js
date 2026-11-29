@@ -1,5 +1,7 @@
 // Local server for ChoZen Tech Pack Studio: serves public/ and mounts the functions in api/.
 //   node techpack/server.js [--port 4173] [--host 127.0.0.1]
+// Listening on this computer only (the default), AI works without a passcode. With
+// --host set to anything else, TECHPACK_PASSCODE must be set or the AI routes refuse.
 import http from 'node:http';
 import path from 'node:path';
 import { createReadStream } from 'node:fs';
@@ -12,6 +14,7 @@ import task from './api/task.js';
 import analyze from './api/analyze.js';
 import measure from './api/measure.js';
 import points from './api/points.js';
+import { defaultDeps } from './api/_kie.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const API = { config, flat, task, analyze, measure, points };
@@ -76,11 +79,30 @@ async function serveStatic(req, res, root) {
   }
 }
 
+// True for a host that only this computer can reach.
+export function isLoopbackHost(host) {
+  if (typeof host !== 'string') return false;
+  const h = host.trim().toLowerCase().replace(/^\[(.*)\]$/, '$1');
+  return h === '127.0.0.1' || h === '::1' || h === 'localhost';
+}
+
+// The deps for one api call. TECHPACK_LOCAL is decided here and nowhere else: "1" when
+// the address this server is actually listening on is loopback, absent otherwise,
+// whatever the environment handed in says.
+function apiDeps(server, deps) {
+  const base = deps || defaultDeps();
+  const env = { ...base.env };
+  const bound = server.address();
+  if (bound && typeof bound === 'object' && isLoopbackHost(bound.address)) env.TECHPACK_LOCAL = '1';
+  else delete env.TECHPACK_LOCAL;
+  return { ...base, env };
+}
+
 // publicDir: folder to serve (default ./public). deps: {fetch, env} for the api
 // functions; left out, they use the real fetch and the process environment.
 export function createServer({ publicDir, deps } = {}) {
   const root = path.resolve(publicDir || path.join(HERE, 'public'));
-  return http.createServer((req, res) => {
+  const server = http.createServer((req, res) => {
     const pathname = String(req.url || '/').split('?')[0];
     if (pathname === '/api' || pathname.startsWith('/api/')) {
       const name = pathname.slice(5);
@@ -89,13 +111,14 @@ export function createServer({ publicDir, deps } = {}) {
         res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
         return res.end(JSON.stringify({ error: 'Not found.' }));
       }
-      return handler(req, res, deps);
+      return handler(req, res, apiDeps(server, deps));
     }
     serveStatic(req, res, root).catch(() => {
       if (!res.headersSent) plain(res, 500, 'Server error');
       else res.destroy();
     });
   });
+  return server;
 }
 
 function arg(name, fallback) {
@@ -118,5 +141,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   server.listen(port, host, () => {
     const shown = host === '0.0.0.0' || host === '::' ? 'localhost' : host;
     console.log(`ChoZen Tech Pack Studio: http://${shown}:${server.address().port}`);
+    if (!isLoopbackHost(server.address().address) && process.env.KIE_API_KEY && !process.env.TECHPACK_PASSCODE) {
+      console.log('Other computers can reach this server, so AI is off until a passcode is set (TECHPACK_PASSCODE).');
+    }
   });
 }

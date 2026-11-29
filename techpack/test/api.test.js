@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { inspect } from 'node:util';
 import { mkdtemp, mkdir, writeFile, symlink, rm } from 'node:fs/promises';
 
 import { handle as configHandle } from '../api/config.js';
@@ -454,5 +455,479 @@ test('key never appears in any response body', async () => {
   });
 
   assert.ok(bodies.length >= 18);
+  for (const b of bodies) assert.equal(b.includes(KEY), false, b.slice(0, 200));
+});
+
+// ---- review fixes -------------------------------------------------------
+
+const ROUTES = [
+  [flatHandle, { image: IMG, view: 'front', garmentType: 'jacket' }],
+  [taskHandle, { id: 't1' }],
+  [analyzeHandle, { image: IMG }],
+  [measureHandle, { image: IMG, itemName: 'x', modelHeight: 170, garmentType: 'jacket' }],
+  [pointsHandle, { image: IMG, view: 'front', garmentType: 'jacket' }],
+];
+
+// Calls a route the way a host does, with a plain object standing in for the response.
+async function invoke(handler, req, deps) {
+  const res = {
+    headersSent: false,
+    status: 0,
+    text: '',
+    writeHead(status) { this.status = status; this.headersSent = true; },
+    end(text) { this.text = text || ''; },
+  };
+  await handler(req, res, deps);
+  return { status: res.status, json: JSON.parse(res.text) };
+}
+
+// Everything written to the console while fn runs, as lines of text.
+async function captureConsole(fn) {
+  const names = ['log', 'info', 'warn', 'error', 'debug', 'trace'];
+  const saved = {};
+  const lines = [];
+  for (const n of names) {
+    saved[n] = console[n];
+    console[n] = (...args) => { lines.push(args.map((a) => (typeof a === 'string' ? a : inspect(a, { depth: 6 }))).join(' ')); };
+  }
+  try {
+    await fn();
+  } finally {
+    for (const n of names) console[n] = saved[n];
+  }
+  return lines;
+}
+
+test('AI routes refuse when no passcode is set and the server is not local', async () => {
+  for (const open of [{ KIE_API_KEY: 'k' }, { KIE_API_KEY: 'k', TECHPACK_PASSCODE: '' }, { KIE_API_KEY: 'k', TECHPACK_LOCAL: 'true' }, { KIE_API_KEY: 'k', TECHPACK_LOCAL: 1 }, { KIE_API_KEY: 'k', TECHPACK_LOCAL: '0' }]) {
+    const fetch = kie({ vision: '{}', record: { state: 'waiting' } });
+    for (const [h, body] of ROUTES) {
+      const r = await h(body, { fetch, env: open, headers: { 'x-techpack-passcode': '' } });
+      assert.deepEqual([r.status, r.json], [401, { error: NO_PASSCODE }], JSON.stringify(open));
+    }
+    assert.equal(fetch.calls.length, 0);
+  }
+  // a passcode header cannot stand in for a passcode that was never set
+  const guess = await flatHandle(ROUTES[0][1], { fetch: kie(), env: { KIE_API_KEY: 'k' }, headers: { 'x-techpack-passcode': 'undefined' } });
+  assert.equal(guess.status, 401);
+  // no key at all is still the first thing reported
+  const noKey = await flatHandle(ROUTES[0][1], { fetch: kie(), env: {} });
+  assert.equal(noKey.status, 503);
+  // this computer only: open without a passcode
+  for (const [h, body] of ROUTES) {
+    const r = await h(body, { fetch: kie({ vision: '{}', record: { state: 'waiting' } }), env: { KIE_API_KEY: 'k', TECHPACK_LOCAL: '1' } });
+    assert.equal(r.status, 200);
+  }
+  // a passcode that is set is asked for even on this computer
+  const penv = { KIE_API_KEY: 'k', TECHPACK_PASSCODE: 'p', TECHPACK_LOCAL: '1' };
+  assert.equal((await flatHandle(ROUTES[0][1], { fetch: kie(), env: penv })).json.error, 'Passcode required.');
+  assert.equal((await flatHandle(ROUTES[0][1], { fetch: kie(), env: penv, headers: { 'x-techpack-passcode': 'p' } })).status, 200);
+  // and it is enough on its own when the server is not local
+  const remote = { KIE_API_KEY: 'k', TECHPACK_PASSCODE: 'p' };
+  assert.equal((await flatHandle(ROUTES[0][1], { fetch: kie(), env: remote, headers: { 'x-techpack-passcode': 'p' } })).status, 200);
+});
+
+test('refused route answers 401 through the handler before reading the body', async () => {
+  const fetch = kie();
+  const r = await invoke(flatRoute, { method: 'POST', url: '/api/flat', headers: {}, body: ROUTES[0][1] }, { fetch, env: { KIE_API_KEY: 'k' } });
+  assert.deepEqual([r.status, r.json], [401, { error: NO_PASSCODE }]);
+  assert.equal(fetch.calls.length, 0);
+});
+
+test('config reports why AI is blocked', async () => {
+  const cfg = async (e) => (await configHandle({}, { fetch: fakeFetch(() => ({})), env: e })).json;
+  assert.deepEqual(await cfg({ KIE_API_KEY: 'k' }), { ai: false, passcodeRequired: false, aiBlockedReason: NO_PASSCODE, flatCostNote: 'about 8 credits per drawing at 2K; check kie.ai for the current price' });
+  assert.deepEqual([(await cfg({ KIE_API_KEY: 'k', TECHPACK_PASSCODE: '' })).ai, (await cfg({ KIE_API_KEY: 'k', TECHPACK_PASSCODE: '' })).aiBlockedReason], [false, NO_PASSCODE]);
+  const local = await cfg({ KIE_API_KEY: 'k', TECHPACK_LOCAL: '1' });
+  assert.deepEqual([local.ai, local.passcodeRequired, local.aiBlockedReason], [true, false, null]);
+  const withCode = await cfg({ KIE_API_KEY: 'k', TECHPACK_PASSCODE: 'p' });
+  assert.deepEqual([withCode.ai, withCode.passcodeRequired, withCode.aiBlockedReason], [true, true, null]);
+  // no key: AI is simply off, the passcode is not the reason
+  const noKey = await cfg({});
+  assert.deepEqual([noKey.ai, noKey.aiBlockedReason], [false, null]);
+  assert.equal(JSON.stringify(await cfg({ KIE_API_KEY: 'k', TECHPACK_PASSCODE: 'sesame' })).includes('sesame'), false);
+});
+
+test('server marks itself local only on a loopback host', async () => {
+  for (const h of ['127.0.0.1', '::1', 'localhost', 'LOCALHOST', '[::1]']) assert.equal(isLoopbackHost(h), true, h);
+  for (const h of ['0.0.0.0', '::', '192.168.1.20', '10.0.0.1', 'example.com', 'localhost.example.com', '', undefined, null]) assert.equal(isLoopbackHost(h), false, String(h));
+  const body = JSON.stringify(ROUTES[0][1]);
+  const json = { 'content-type': 'application/json' };
+  // loopback: open without a passcode, whatever the injected env says
+  await withServer({ deps: { fetch: kie(), env: { KIE_API_KEY: 'k' } } }, async (port) => {
+    const cfg = JSON.parse((await raw(port, '/api/config')).text);
+    assert.deepEqual([cfg.ai, cfg.aiBlockedReason], [true, null]);
+    assert.equal((await raw(port, '/api/flat', { method: 'POST', headers: json, body })).status, 200);
+  });
+  // every interface: refused until a passcode is set, even if the env claims to be local
+  const fetch = kie();
+  await withServer({ host: '0.0.0.0', deps: { fetch, env: { KIE_API_KEY: 'k', TECHPACK_LOCAL: '1' } } }, async (port) => {
+    const cfg = JSON.parse((await raw(port, '/api/config')).text);
+    assert.deepEqual([cfg.ai, cfg.aiBlockedReason], [false, NO_PASSCODE]);
+    const r = await raw(port, '/api/flat', { method: 'POST', headers: json, body });
+    assert.deepEqual([r.status, JSON.parse(r.text)], [401, { error: NO_PASSCODE }]);
+    assert.equal((await raw(port, '/api/task?id=t1')).status, 401);
+  });
+  assert.equal(fetch.calls.length, 0);
+  await withServer({ host: '0.0.0.0', deps: { fetch: kie(), env: { KIE_API_KEY: 'k', TECHPACK_PASSCODE: 'p' } } }, async (port) => {
+    assert.equal((await raw(port, '/api/flat', { method: 'POST', headers: json, body })).status, 401);
+    assert.equal((await raw(port, '/api/flat', { method: 'POST', headers: { ...json, 'x-techpack-passcode': 'p' }, body })).status, 200);
+  });
+});
+
+test('only the upload goes to the upload host', async () => {
+  const fetch = kie({ vision: '{}', record: { state: 'waiting' } });
+  await flatHandle(ROUTES[0][1], { fetch, env });
+  await taskHandle({ id: 't1' }, { fetch, env });
+  await analyzeHandle({ image: IMG }, { fetch, env });
+  assert.deepEqual(fetch.calls.map((c) => c.url), [
+    'https://kieai.redpandaai.co/api/file-base64-upload',
+    'https://api.kie.ai/api/v1/jobs/createTask',
+    'https://api.kie.ai/api/v1/jobs/recordInfo?taskId=t1',
+    'https://api.kie.ai/claude/v1/messages',
+  ]);
+  for (const c of fetch.calls) assert.equal(c.headers.Authorization, 'Bearer k');
+  assert.deepEqual(Object.keys(fetch.calls[0].body).sort(), ['base64Data', 'fileName', 'uploadPath']);
+});
+
+const DONE = { state: 'success', resultJson: RESULT_JSON };
+const NO_DOWNLOAD = 'The drawing was made but could not be downloaded. Try again.';
+
+test('task result download refuses redirects', async () => {
+  const fetch = kie({ record: DONE });
+  await taskHandle({ id: 't1' }, { fetch, env });
+  assert.equal(fetch.calls[1].url, RESULT_URL);
+  assert.equal(fetch.calls[1].redirect, 'error');
+});
+
+test('task result is capped at 3,000,000 bytes', async () => {
+  const atCap = await taskHandle({ id: 't1' }, { fetch: kie({ record: DONE, result: { bytes: new Uint8Array(3_000_000), type: 'image/jpeg' } }), env });
+  assert.equal(atCap.status, 200);
+  assert.equal(atCap.json.imageDataUrl.length, 'data:image/jpeg;base64,'.length + 4_000_000);
+  const over = await taskHandle({ id: 't1' }, { fetch: kie({ record: DONE, result: { bytes: new Uint8Array(3_000_001), type: 'image/jpeg' } }), env });
+  assert.deepEqual([over.status, over.json], [502, { error: NO_DOWNLOAD }]);
+  const none = await taskHandle({ id: 't1' }, { fetch: kie({ record: DONE, result: { response: new Response(new Uint8Array(0), { headers: { 'content-type': 'image/jpeg' } }) } }), env });
+  assert.equal(none.status, 502);
+});
+
+test('task result cap is enforced while streaming', async () => {
+  // a body that never ends: reading it all would never finish
+  let pulled = 0;
+  let cancelled = false;
+  const endless = new ReadableStream({
+    pull(c) { pulled++; c.enqueue(new Uint8Array(500_000)); },
+    cancel() { cancelled = true; },
+  }, { highWaterMark: 0 });
+  const fetch = kie({ record: DONE, result: { response: new Response(endless, { headers: { 'content-type': 'image/jpeg' } }) } });
+  const r = await taskHandle({ id: 't1' }, { fetch, env });
+  assert.deepEqual([r.status, r.json], [502, { error: NO_DOWNLOAD }]);
+  assert.ok(pulled >= 7 && pulled <= 9, `read ${pulled} chunks`);
+  assert.equal(cancelled, true);
+  assert.equal(fetch.calls[1].signal.aborted, true);
+
+  // a size announced up front is refused without reading any of the body
+  let touched = 0;
+  const announced = new ReadableStream({ pull(c) { touched++; c.enqueue(new Uint8Array(10)); c.close(); } }, { highWaterMark: 0 });
+  const big = kie({ record: DONE, result: { response: new Response(announced, { headers: { 'content-type': 'image/jpeg', 'content-length': '3000001' } }) } });
+  const refused = await taskHandle({ id: 't1' }, { fetch: big, env });
+  assert.equal(refused.status, 502);
+  assert.equal(touched, 0);
+  assert.equal(big.calls[1].signal.aborted, true);
+});
+
+test('task refuses result hosts that are not public names', async () => {
+  const bad = [
+    'https://localhost/y.png', 'https://LOCALHOST/y.png', 'https://localhost./y.png', 'https://app.localhost/y.png', 'https://localhost:8443/y.png',
+    'https://127.0.0.1/y.png', 'https://10.0.0.5/y.png', 'https://169.254.169.254/latest/meta-data/', 'https://8.8.8.8/y.png',
+    'https://2130706433/y.png', 'https://0x7f.1/y.png', 'https://127.1/y.png',
+    'https://[::1]/y.png', 'https://[fd00::1]/y.png', 'https://[::ffff:127.0.0.1]/y.png',
+    'https://intranet/y.png', 'https://x/y.png', 'https://x./y.png',
+    'https://tempfile.kie.example@127.0.0.1/y.png', 'https://tempfile.kie.example@intranet/y.png',
+    'http://tempfile.kie.example/y.png', 'file:///etc/passwd', 'not a url', '',
+  ];
+  for (const url of bad) {
+    const fetch = fakeFetch((u) => {
+      if (u.includes('recordInfo')) return { json: { code: 200, data: { state: 'success', resultJson: JSON.stringify({ resultUrls: [url] }) } } };
+      return { bytes: PNG_BYTES, type: 'image/png' };
+    });
+    const r = await taskHandle({ id: 't1' }, { fetch, env });
+    assert.equal(r.status, 502, url);
+    assert.equal(r.json.imageDataUrl, undefined);
+    assert.equal(fetch.calls.length, 1, `${url} was fetched`);
+  }
+});
+
+test('task data URL follows the downloaded content-type', async () => {
+  const get = async (result) => taskHandle({ id: 't1' }, { fetch: kie({ record: DONE, result }), env });
+  const b64 = (bytes) => Buffer.from(bytes).toString('base64');
+  assert.equal((await get({ bytes: JPG_BYTES, type: 'image/jpeg' })).json.imageDataUrl, 'data:image/jpeg;base64,' + b64(JPG_BYTES));
+  assert.equal((await get({ bytes: JPG_BYTES, type: 'IMAGE/JPEG; charset=binary' })).json.imageDataUrl, 'data:image/jpeg;base64,' + b64(JPG_BYTES));
+  assert.equal((await get({ bytes: JPG_BYTES, type: 'image/jpg' })).json.imageDataUrl, 'data:image/jpeg;base64,' + b64(JPG_BYTES));
+  assert.equal((await get({ bytes: WEBP_BYTES, type: 'image/webp' })).json.imageDataUrl, 'data:image/webp;base64,' + b64(WEBP_BYTES));
+  assert.equal((await get({ bytes: PNG_BYTES, type: 'image/png' })).json.imageDataUrl, 'data:image/png;base64,' + b64(PNG_BYTES));
+  // a storage host that does not name the type: go by what the file is
+  assert.equal((await get({ bytes: JPG_BYTES, type: 'application/octet-stream' })).json.imageDataUrl, 'data:image/jpeg;base64,' + b64(JPG_BYTES));
+  // anything that is not one of the three is never passed on as an image
+  for (const result of [{ bytes: Buffer.from('<svg onload=alert(1)>'), type: 'image/svg+xml' }, { bytes: Buffer.from('<html>'), type: 'text/html' }, { bytes: Buffer.from('GIF89a....'), type: 'image/gif' }, { bytes: Buffer.from('<html>'), type: 'application/octet-stream' }]) {
+    const r = await get(result);
+    assert.deepEqual([r.status, r.json], [502, { error: NO_DOWNLOAD }], result.type);
+  }
+});
+
+test('request body limit is 4,000,000 bytes by default', async () => {
+  const fetch = kie({ vision: '{}' });
+  await withServer({ deps: { fetch, env } }, async (port) => {
+    const post = (image) => {
+      const body = JSON.stringify({ image });
+      return raw(port, '/api/analyze', { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) }, body });
+    };
+    const under = await post('data:image/png;base64,' + 'A'.repeat(3_900_000));
+    assert.equal(under.status, 200);
+    assert.equal(fetch.calls.length, 1);
+    const over = await post('data:image/png;base64,' + 'A'.repeat(4_000_000));
+    assert.equal(over.status, 413);
+    const chunked = await raw(port, '/api/analyze', { method: 'POST', headers: { 'content-type': 'application/json', 'transfer-encoding': 'chunked' }, body: JSON.stringify({ image: 'data:image/png;base64,' + 'A'.repeat(4_000_000) }) });
+    assert.equal(chunked.status, 413);
+    assert.equal(fetch.calls.length, 1);
+  });
+});
+
+test('analyze drops detail boxes thinner than 0.02', async () => {
+  const vision = JSON.stringify({
+    details: [
+      { label: 'sliver wide', box: { x: 0.1, y: 0.1, w: 0.019, h: 0.5 } },
+      { label: 'sliver tall', box: { x: 0.1, y: 0.1, w: 0.5, h: 0.01 } },
+      { label: 'zero', box: { x: 0.1, y: 0.1, w: 0, h: 0 } },
+      { label: 'negative', box: { x: 0.1, y: 0.1, w: -0.3, h: 0.4 } },
+      { label: 'squeezed at the edge', box: { x: 0.99, y: 0.2, w: 0.4, h: 0.4 } },
+      { label: 'squeezed at the bottom', box: { x: 0.2, y: 0.985, w: 0.4, h: 0.4 } },
+      { label: 'just enough', box: { x: 0.1, y: 0.1, w: 0.02, h: 0.02 } },
+      { label: 'pocket', box: { x: 0.3, y: 0.4, w: 0.2, h: 0.15 } },
+    ],
+  });
+  const r = await analyzeHandle({ image: IMG }, { fetch: kie({ vision }), env });
+  assert.deepEqual(r.json.details, [{ label: 'just enough', box: { x: 0.1, y: 0.1, w: 0.02, h: 0.02 } }, { label: 'pocket', box: { x: 0.3, y: 0.4, w: 0.2, h: 0.15 } }]);
+});
+
+test('measure rounds before dropping zero', async () => {
+  const vision = JSON.stringify({ measurements: [
+    { name: 'Rounds to nothing', cm: 0.04, how: 'x' },
+    { name: 'Rounds to nothing too', cm: '0,03', how: 'x' },
+    { name: 'Zero', cm: 0, how: 'x' },
+    { name: 'Smallest', cm: 0.05, how: 'x' },
+    { name: 'Cuff', cm: 9.96, how: 'x' },
+    { name: 'Too long', cm: 400.06, how: 'x' },
+    { name: 'Longest', cm: 400.04, how: 'x' },
+  ] });
+  const r = await measureHandle(ROUTES[3][1], { fetch: kie({ vision }), env });
+  assert.deepEqual(r.json.measurements.map((m) => [m.name, m.cm]), [['Smallest', 0.1], ['Cuff', 10], ['Longest', 400]]);
+});
+
+const many = (n, make) => Array.from({ length: n }, (_, i) => make(i + 1));
+const box = { x: 0.1, y: 0.1, w: 0.2, h: 0.2 };
+
+test('details are capped at 12', async () => {
+  const vision = JSON.stringify({ details: many(20, (i) => ({ label: `detail ${i}`, box })) });
+  const r = await analyzeHandle({ image: IMG }, { fetch: kie({ vision }), env });
+  assert.deepEqual(r.json.details.map((d) => d.label), many(12, (i) => `detail ${i}`));
+});
+
+test('colours are capped at 12', async () => {
+  const vision = JSON.stringify({ colours: many(20, (i) => ({ category: `part ${i}`, description: 'black' })) });
+  const r = await analyzeHandle({ image: IMG }, { fetch: kie({ vision }), env });
+  assert.deepEqual(r.json.colours.map((c) => c.category), many(12, (i) => `part ${i}`));
+});
+
+test('measurements are capped at 12', async () => {
+  const vision = JSON.stringify({ measurements: many(20, (i) => ({ name: `point ${i}`, cm: i, how: 'x' })) });
+  const r = await measureHandle(ROUTES[3][1], { fetch: kie({ vision }), env });
+  assert.deepEqual(r.json.measurements.map((m) => m.name), many(12, (i) => `point ${i}`));
+});
+
+test('points are capped at 12', async () => {
+  const vision = JSON.stringify({ points: many(20, (i) => ({ n: i, x: 0.5, y: 0.5, text: `note ${i}` })) });
+  const r = await pointsHandle(ROUTES[4][1], { fetch: kie({ vision }), env });
+  assert.deepEqual(r.json.points.map((p) => [p.n, p.text]), many(12, (i) => [i, `note ${i}`]));
+});
+
+test('valid entries after many invalid ones are still kept, up to 200 looked at', async () => {
+  const junk = (n) => many(n, () => ({ label: '', box: null, category: '', description: '', name: '', cm: 'x', x: 'a', y: 'b', text: '' }));
+  const good = {
+    details: many(12, (i) => ({ label: `detail ${i}`, box })),
+    colours: many(12, (i) => ({ category: `part ${i}`, description: 'black' })),
+    measurements: many(12, (i) => ({ name: `point ${i}`, cm: i, how: 'x' })),
+    points: many(12, (i) => ({ n: 99, x: 0.5, y: 0.5, text: `note ${i}` })),
+  };
+  const late = (key, before) => JSON.stringify({ [key]: [...junk(before), 'junk', 7, null, ...good[key]] });
+  const a = await analyzeHandle({ image: IMG }, { fetch: kie({ vision: late('details', 60) }), env });
+  assert.equal(a.json.details.length, 12);
+  const c = await analyzeHandle({ image: IMG }, { fetch: kie({ vision: late('colours', 60) }), env });
+  assert.equal(c.json.colours.length, 12);
+  const m = await measureHandle(ROUTES[3][1], { fetch: kie({ vision: late('measurements', 60) }), env });
+  assert.equal(m.json.measurements.length, 12);
+  const p = await pointsHandle(ROUTES[4][1], { fetch: kie({ vision: late('points', 60) }), env });
+  assert.deepEqual(p.json.points.map((x) => x.n), many(12, (i) => i));
+  // entries 1..200 are looked at and nothing after them: 190 + 3 junk leaves room for 7
+  const edge = await analyzeHandle({ image: IMG }, { fetch: kie({ vision: late('details', 190) }), env });
+  assert.deepEqual(edge.json.details.map((d) => d.label), many(7, (i) => `detail ${i}`));
+  const past = await pointsHandle(ROUTES[4][1], { fetch: kie({ vision: late('points', 197) }), env });
+  assert.deepEqual(past.json.points, []);
+  const lines = await analyzeHandle({ image: IMG }, { fetch: kie({ vision: JSON.stringify({ materials: [...many(200, () => 7), 'late'], construction: [...many(150, () => ''), ...many(20, (i) => `step ${i}`)] }) }), env });
+  assert.deepEqual(lines.json.materials, []);
+  assert.deepEqual(lines.json.construction, many(12, (i) => `step ${i}`));
+});
+
+test('a body the host already parsed is used as it is', async () => {
+  const fetch = kie({ vision: '{"garmentType":"hoodie"}' });
+  const deps = { fetch, env };
+  const req = (body) => ({ method: 'POST', url: '/api/analyze', headers: { 'content-type': 'application/json' }, body });
+  const fromObject = await invoke(analyzeRoute, req({ image: IMG, garmentType: 'hoodie' }), deps);
+  assert.deepEqual([fromObject.status, fromObject.json.garmentType], [200, 'hoodie']);
+  assert.match(fetch.calls[0].body.messages[0].content[1].text, /hoodie/);
+  const fromString = await invoke(analyzeRoute, req(JSON.stringify({ image: IMG })), deps);
+  assert.equal(fromString.status, 200);
+  const fromBuffer = await invoke(analyzeRoute, req(Buffer.from(JSON.stringify({ image: IMG }))), deps);
+  assert.equal(fromBuffer.status, 200);
+  assert.equal(fetch.calls.length, 3);
+  for (const bad of [[1, 2], 'nope{', 7, '"text"']) {
+    const r = await invoke(analyzeRoute, req(bad), deps);
+    assert.equal(r.status, 400, JSON.stringify(bad));
+  }
+  const missing = await invoke(analyzeRoute, req({}), deps);
+  assert.equal(missing.status, 400);
+  const tooBig = await invoke(analyzeRoute, req(JSON.stringify({ image: 'data:image/png;base64,' + 'A'.repeat(4_000_000) })), deps);
+  assert.equal(tooBig.status, 413);
+  assert.equal(fetch.calls.length, 3);
+});
+
+test('a body the host could not parse returns 400', async () => {
+  const KEY = 'kie-SECRET-9f3a77c1d2';
+  const fetch = kie({ vision: '{}' });
+  let r;
+  const lines = await captureConsole(async () => {
+    const req = { method: 'POST', url: '/api/analyze', headers: { 'content-type': 'application/json' }, get body() { throw new Error(`Invalid JSON near ${KEY}`); } };
+    r = await invoke(analyzeRoute, req, { fetch, env: { KIE_API_KEY: KEY, TECHPACK_LOCAL: '1' } });
+  });
+  assert.deepEqual([r.status, r.json], [400, { error: 'That request could not be read.' }]);
+  assert.equal(fetch.calls.length, 0);
+  assert.equal(lines.join('\n').includes(KEY), false);
+});
+
+test('failMsg has the key removed before it is shortened', async () => {
+  const KEY = 'kie-SECRET-9f3a77c1d2';
+  const fail = async (failMsg, key = KEY) => (await taskHandle({ id: 't1' }, { fetch: kie({ record: { state: 'fail', failMsg } }), env: { KIE_API_KEY: key, TECHPACK_LOCAL: '1' } })).json;
+  // the key straddles the 200 character cut: shortening first would leave its start behind
+  for (const lead of [185, 190, 195, 199]) {
+    const r = await fail('x'.repeat(lead) + KEY + ' was rejected');
+    assert.equal(r.state, 'fail');
+    assert.ok(r.error.length <= 200);
+    for (let n = 1; n <= KEY.length; n++) assert.equal(r.error.includes(KEY.slice(0, n)), false, `lead ${lead}: first ${n} characters of the key`);
+  }
+  const whole = await fail(`auth ${KEY} rejected, ${KEY} again`);
+  assert.equal(whole.error, 'auth [hidden] rejected, [hidden] again');
+  // short keys are removed too
+  for (const key of ['abc12', 'Zq', '7']) {
+    const r = await fail(`bad key ${key}!`, key);
+    assert.equal(r.error, 'bad key [hidden]!', key);
+  }
+  // nothing left once the key is gone: the usual wording
+  const only = await fail(KEY);
+  assert.equal(only.error.includes(KEY), false);
+  assert.ok(only.error.length > 0);
+});
+
+test('upstream that takes too long returns its own message', async () => {
+  for (const name of ['AbortError', 'TimeoutError']) {
+    const slow = fakeFetch(() => { throw new DOMException('The operation was aborted due to timeout', name); });
+    for (const [h, body] of ROUTES) {
+      const r = await h(body, { fetch: slow, env });
+      assert.deepEqual([r.status, r.json], [502, { error: 'The AI service took too long to answer. Try again.' }], name);
+    }
+    // a plain Error carrying the same name counts as well
+    const named = fakeFetch(() => { throw Object.assign(new Error('timed out'), { name }); });
+    assert.equal((await analyzeHandle({ image: IMG }, { fetch: named, env })).json.error, 'The AI service took too long to answer. Try again.');
+  }
+  // every upstream call is given a time limit
+  const fetch = kie({ vision: '{}', record: DONE });
+  await flatHandle(ROUTES[0][1], { fetch, env });
+  await taskHandle({ id: 't1' }, { fetch, env });
+  await analyzeHandle({ image: IMG }, { fetch, env });
+  assert.equal(fetch.calls.length, 5);
+  for (const c of fetch.calls) assert.ok(c.signal instanceof AbortSignal, c.url);
+});
+
+test('static files outside public are never served', async () => {
+  const SECRET = 'outside-public-7c1d2e-do-not-serve';
+  await withServer({ deps: { fetch: fakeFetch(() => ({})), env: {} } }, async (port, { dir, parent }) => {
+    await writeFile(path.join(parent, 'secret.txt'), SECRET);
+    await mkdir(path.join(dir, 'sub'));
+    await writeFile(path.join(dir, 'sub', 'ok.txt'), 'inside');
+    assert.equal((await raw(port, '/sub/ok.txt')).text, 'inside');
+    const paths = [
+      // plain
+      '/../secret.txt', '/sub/../../secret.txt', '/./../secret.txt', '//../secret.txt', '/sub/../../../secret.txt', '/..\\secret.txt', '/../public/../secret.txt',
+      // encoded
+      '/%2e%2e/secret.txt', '/%2E%2E/secret.txt', '/.%2e/secret.txt', '/%2e./secret.txt', '/..%2fsecret.txt', '/..%2Fsecret.txt', '/%2e%2e%2fsecret.txt', '/sub/%2e%2e/%2e%2e/secret.txt', '/sub%2f..%2f..%2fsecret.txt', '/..%5csecret.txt', '/%2e%2e%5csecret.txt',
+      // double encoded
+      '/%252e%252e/secret.txt', '/%252e%252e%252fsecret.txt', '/..%252fsecret.txt', '/%252E%252E%252Fsecret.txt', '/sub/%252e%252e/%252e%252e/secret.txt', '/..%255csecret.txt', '/%25252e%25252e/secret.txt',
+      // with a query on the end
+      '/../secret.txt?x=1', '/%2e%2e/secret.txt?x=1',
+    ];
+    for (const p of paths) {
+      for (const method of ['GET', 'HEAD']) {
+        const r = await raw(port, p, { method });
+        assert.ok([400, 403, 404].includes(r.status), `${method} ${p} -> ${r.status}`);
+        assert.equal(r.text.includes(SECRET), false, `${method} ${p} served the file`);
+        assert.notEqual(r.headers['content-length'], String(SECRET.length), `${method} ${p} announced the file`);
+      }
+    }
+    // a link inside public that points out of it
+    await symlink(path.join(parent, 'secret.txt'), path.join(dir, 'link.txt'));
+    await symlink(parent, path.join(dir, 'up'));
+    for (const p of ['/link.txt', '/up/secret.txt']) {
+      const r = await raw(port, p);
+      assert.ok([403, 404].includes(r.status), `${p} -> ${r.status}`);
+      assert.equal(r.text.includes(SECRET), false, `${p} served the file`);
+    }
+  });
+});
+
+test('nothing written to the console carries the key', async () => {
+  const KEY = 'kie-SECRET-9f3a77c1d2';
+  const kenv = { KIE_API_KEY: KEY, TECHPACK_LOCAL: '1' };
+  const post = (url, body) => ({ method: 'POST', url, headers: { 'content-type': 'application/json' }, body });
+  const flatBody = ROUTES[0][1];
+  const upstreams = [
+    // refuses and repeats the key back
+    fakeFetch(() => ({ status: 401, json: { code: 401, msg: `invalid key ${KEY}` } })),
+    fakeFetch(() => ({ status: 200, json: { code: 500, msg: KEY, error: KEY } })),
+    fakeFetch(() => ({ status: 500, text: `<html>Bearer ${KEY}</html>` })),
+    // the connection fails with the key in the error
+    fakeFetch(() => { throw new Error(`connect failed with Bearer ${KEY}`); }),
+    fakeFetch(() => { throw Object.assign(new TypeError('fetch failed'), { cause: new Error(`headers: Authorization: Bearer ${KEY}`) }); }),
+    // a reply that breaks in a way nothing expects
+    fakeFetch(() => ({ response: { get ok() { throw new Error(`broken reply ${KEY}`); } } })),
+    fakeFetch(() => ({ response: null })),
+  ];
+  const statuses = [];
+  const bodies = [];
+  const lines = await captureConsole(async () => {
+    for (const fetch of upstreams) {
+      for (const [route, req] of [[flatRoute, post('/api/flat', flatBody)], [analyzeRoute, post(`/api/analyze?key=${KEY}`, { image: IMG })]]) {
+        const r = await invoke(route, req, { fetch, env: kenv });
+        statuses.push(r.status);
+        bodies.push(JSON.stringify(r.json));
+      }
+      assert.ok(fetch.calls.length >= 2);
+      assert.equal(fetch.calls[0].headers.Authorization, `Bearer ${KEY}`);
+    }
+    const failed = kie({ record: { state: 'fail', failMsg: `auth ${KEY} rejected` } });
+    const r = await taskHandle({ id: 't1' }, { fetch: failed, env: kenv });
+    bodies.push(JSON.stringify(r.json));
+  });
+  assert.deepEqual([...new Set(statuses)].sort(), [500, 502]);
+  // the unexpected failures are logged, so the capture is known to be working
+  assert.ok(lines.length >= 2, 'expected the unexpected errors to be logged');
+  for (const line of lines) assert.equal(line.includes(KEY), false, line.slice(0, 200));
   for (const b of bodies) assert.equal(b.includes(KEY), false, b.slice(0, 200));
 });

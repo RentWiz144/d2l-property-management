@@ -15,16 +15,14 @@ const SYSTEM = [
 ].join('\n');
 
 export function cleanPoints(raw) {
-  const points = [];
-  for (const p of list(raw.points)) {
+  const points = list(raw.points, (p) => {
     const x = number(p.x);
     const y = number(p.y);
     const note = text(p.text);
-    if (x === null || y === null || !note) continue;
-    points.push({ n: points.length + 1, x: clamp01(x), y: clamp01(y), text: note });
-    if (points.length === 12) break;
-  }
-  return { points };
+    if (x === null || y === null || !note) return null;
+    return { x: clamp01(x), y: clamp01(y), text: note };
+  });
+  return { points: points.map((p, i) => ({ n: i + 1, ...p })) };
 }
 
 export async function handle(body, deps) {

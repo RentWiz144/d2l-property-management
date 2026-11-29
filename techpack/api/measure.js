@@ -29,14 +29,16 @@ function heightText(value) {
 }
 
 export function cleanMeasurements(raw) {
-  const measurements = [];
-  for (const m of list(raw.measurements)) {
+  const measurements = list(raw.measurements, (m) => {
     const name = text(m.name);
-    const cm = number(m.cm);
-    if (!name || cm === null || cm <= 0 || cm > 400) continue;
-    measurements.push({ name, cm: Math.round(cm * 10) / 10, how: text(m.how) });
-  }
-  return { measurements: measurements.slice(0, 12), notes: text(raw.notes) };
+    const given = number(m.cm);
+    if (!name || given === null) return null;
+    // Round first: 0.04 is 0.0 on the page, and a zero measurement is not one.
+    const cm = Math.round(given * 10) / 10;
+    if (!(cm > 0) || cm > 400) return null;
+    return { name, cm, how: text(m.how) };
+  });
+  return { measurements, notes: text(raw.notes) };
 }
 
 export async function handle(body, deps) {

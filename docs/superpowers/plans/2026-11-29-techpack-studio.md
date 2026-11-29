@@ -10,6 +10,14 @@
 
 **Spec:** `docs/superpowers/specs/2026-11-29-techpack-studio-design.md` — read it first; it wins over this plan where they differ.
 
+> **Amendments after independent review (2026-11-29) — these override the task text below.**
+> - Upload API host is `https://kieai.redpandaai.co` (verified: `api.kie.ai/api/file-base64-upload` returns 404). Other kie.ai calls stay on `https://api.kie.ai`.
+> - Flats are requested as `output_format: "jpg"` at 2K; `/api/task` caps the result at 3,000,000 bytes; request bodies cap at 4,000,000 bytes.
+> - AI routes refuse when `TECHPACK_PASSCODE` is unset unless the local server is bound to loopback. `/api/config` also returns `aiBlockedReason`.
+> - Grade steps: `steps[size]` is the difference between `size` and the size before it in the range, independent of the base size. A missing or unreadable step leaves the cell empty (no fallback); `gradeIssues()` reports why.
+> - Purchase orders: `parseQty` / `parseMoney` read quantities and prices; `poTotals` returns an `invalid` list; an issued PO freezes quantities and prices too; `issuePO` throws plain-words errors when the PO is not ready.
+> - Run unit tests with `node --test techpack/test/*.test.js` (the directory form fails on Node 22).
+
 ## Global Constraints
 
 - Everything lives under `techpack/`. Do not touch any existing file outside it except adding scripts to the root `package.json` in Task 6.
@@ -280,7 +288,7 @@ Behaviour: a "Purchase orders" form section after Artworks. With no colourways i
 
 **Files:**
 - Create: `techpack/README.md`, `techpack/.gitignore` (`test/out/`)
-- Modify: root `package.json` (add scripts `"techpack": "node techpack/server.js"`, `"techpack:test": "node --test techpack/test/ && node techpack/test/run-smoke.mjs"`)
+- Modify: root `package.json` (add scripts `"techpack": "node techpack/server.js"`, `"techpack:test": "node --test techpack/test/*.test.js && node techpack/test/run-smoke.mjs"`)
 
 - [ ] **Step 1:** Write `techpack/README.md`: what it is; run (`npm run techpack`, open the printed URL); AI setup (`KIE_API_KEY`, optional `TECHPACK_PASSCODE`; what works without a key); how to print (browser print dialog, landscape, background graphics off); saving/moving packs (Export pack / Import); deploying to Vercel (root directory `techpack`, the two environment variables, passcode strongly recommended) marked as an owner decision; limits (AI output is an estimate; colour codes approximate; no licensed colour library).
 - [ ] **Step 2:** Run `npm run techpack:test` from the repo root — expected: all unit tests and the smoke test pass. Run `node index.js --list` — expected: the existing scene generator still lists its four presets.
