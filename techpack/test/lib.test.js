@@ -899,3 +899,17 @@ test('reletter and letterFor letter rows A, B, C... in their current order', () 
   assert.equal(JSON.stringify(rows), frozen); assert.deepEqual(reletter(null), []); assert.deepEqual(reletter([]), []);
   assert.deepEqual(reletter(Array.from({ length: 28 }, () => ({}))).slice(-3).map((r) => r.letter), ['Z', 'AA', 'AB']);
 });
+test('parsePack turns a label image caption that is not text into ""', () => {
+  const image = { dataUrl: 'data:image/png;base64,iVBORw0KGgo=' };
+  const text = JSON.stringify({ format: 'chozen-techpack', version: 1, pack: { labelImages: [
+    { label: { toString: 1 }, image },
+    { id: 'l2', label: 'Hang tag', image },
+    { label: ['x'], ...image },
+  ] } });
+  const p = parsePack(text);
+  assert.equal(p.labelImages.length, 3);
+  assert.equal(p.labelImages[0].label, '');
+  assert.equal(p.labelImages[1].label, 'Hang tag');
+  assert.equal(p.labelImages[2].label, '');
+  assert.doesNotThrow(() => p.labelImages.map((l) => String(l.label)));
+});

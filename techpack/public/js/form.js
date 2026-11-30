@@ -1,7 +1,7 @@
 // The form: one collapsible section per part of the pack, in the order the pack prints.
 // Typing changes the pack and the preview only; a section is rebuilt when its structure
 // changes (a row added, the size range edited, another pack opened).
-import { h, fill } from './dom.js';
+import { h, fill, str } from './dom.js';
 import { GARMENT_TYPES, parseSizes, packSizes, pickBaseSize, resizeRows, starterRows, uid } from '../lib/pack.js';
 import { field, selectField, button, imageSlot, slot, aiButton } from './form-kit.js';
 import { measurementsSection } from './form-measure.js';
@@ -24,8 +24,60 @@ function tabs(prefix, current, pick) {
   })));
 }
 
+const lower = (s) => str(s).toLowerCase();
+
+/** A {size: value} map with each key respelled the way the new size range spells it ("m" -> "M"). */
+function respell(map, spelling) {
+  if (!map || typeof map !== 'object') return map;
+  const out = {};
+  // An entry already under the new spelling wins over one that only matches when case is ignored.
+  for (const [key, v] of Object.entries(map)) { const now = spelling.get(lower(key)); if (now && now !== key && !Object.hasOwn(map, now)) out[now] = v; }
+  for (const [key, v] of Object.entries(map)) { const now = spelling.get(lower(key)); if (!now || now === key) out[key] = v; }
+  return out;
+}
+
+/**
+ * The size range field was left (or Enter pressed): make the table match it. Sizes are matched
+ * without regard to case, so respelling one keeps its column. If a size that holds a
+ * measurement would go, the page asks first; "no" puts the size range back as it was.
+ * Returns the size range text now in force.
+ */
+function commitSizeRange(app, typed, previous) {
+  const sizes = parseSizes(typed);
+  if (!sizes.length) return previous;
+  const spelling = new Map(sizes.map((s) => [lower(s), s]));
+  const order = parseSizes(previous).map(lower);
+  const going = [];
+  for (const row of app.pack.rows) {
+    for (const [size, v] of Object.entries(row?.values || {})) {
+      if (str(v).trim() !== '' && !spelling.has(lower(size)) && !going.includes(size)) going.push(size);
+    }
+  }
+  const place = (s) => { const i = order.indexOf(lower(s)); return i < 0 ? order.length : i; };
+  going.sort((a, b) => place(a) - place(b));
+  if (going.length && !window.confirm(`Removing sizes ${going.join(', ')} will delete their measurements. Continue?`)) {
+    app.update((p) => { p.header.sizeRange = previous; }, { sections: ['header', 'measurements'] });
+    return previous;
+  }
+  app.update((p) => {
+    p.header.sizeRange = typed;
+    const rows = p.rows.map((r) => ({ ...r, values: respell(r.values, spelling), manual: respell(r.manual, spelling), steps: respell(r.steps, spelling) }));
+    p.rows = resizeRows(rows, [], sizes);
+    p.baseSize = pickBaseSize(sizes, spelling.get(lower(p.baseSize)) ?? p.baseSize);
+    // Draft purchase orders keep their quantities under the respelled size too.
+    for (const po of Array.isArray(p.pos) ? p.pos : []) {
+      if (po && po.status !== 'issued' && po.qty && typeof po.qty === 'object') {
+        for (const id of Object.keys(po.qty)) po.qty[id] = respell(po.qty[id], spelling);
+      }
+    }
+  }, { sections: ['measurements'] });
+  return typed;
+}
+
 function headerSection(app) {
   const { header } = app.pack;
+  // The size range as it was last settled (typing in the field changes the pack as you go).
+  let settledRange = str(header.sizeRange);
   const text = (label, key, extra = {}) => field(label, {
     testid: `field-${key}`, value: header[key] ?? '',
     onInput: (v) => app.update((p) => { p.header[key] = v; }),
@@ -33,7 +85,7 @@ function headerSection(app) {
   });
   return [
     imageSlot(app, {
-      label: 'Logo', testid: 'field-logo', image: header.logo, maxEdge: 600, emptyText: 'No logo',
+      label: 'Logo', pickName: 'logo image', testid: 'field-logo', image: header.logo, maxEdge: 600, emptyText: 'No logo',
       onImage: (image) => app.update((p) => { p.header.logo = image; }, { sections: ['header'] }),
     }),
     h('div', { class: 'grid-2' },
@@ -47,14 +99,9 @@ function headerSection(app) {
         hint: 'Sizes separated by commas, smallest first.',
         // While typing, the table follows the list but nothing is thrown away...
         onInput: (v) => app.update((p) => { p.header.sizeRange = v; }, { sections: ['measurements'] }),
-        // ...on leaving the field, measurements of sizes no longer in the range are dropped.
-        onChange: (v) => app.update((p) => {
-          const sizes = parseSizes(v);
-          p.header.sizeRange = v;
-          if (!sizes.length) return;
-          p.rows = resizeRows(p.rows, [], sizes);
-          p.baseSize = pickBaseSize(sizes, p.baseSize);
-        }, { sections: ['measurements'] }),
+        // ...on leaving the field (or Enter), measurements of sizes no longer in the range are
+        // dropped, after asking if any of them holds a number.
+        onChange: (v) => { settledRange = commitSizeRange(app, v, settledRange); },
       }),
       text('Date', 'date', { type: 'date' })),
   ];
@@ -274,11 +321,11 @@ function labelsSection(app) {
   return [
     textArea(app, 'labelsText', 'labels', 'Labels, tags and packaging', 'One line per label, tag or packing instruction.'),
     h('h3', { class: 'sub' }, 'Label and packaging images'),
-    imageTiles(app, { key: 'labelImages', prefix: 'label-image', addTestid: 'add-label-image', addLabel: 'Add image', section: 'labels', labelText: 'Caption' }),
+    imageTiles(app, { key: 'labelImages', prefix: 'label-image', addTestid: 'add-label-image', addLabel: 'Add image', addName: 'Add label or packaging image', section: 'labels', labelText: 'Caption' }),
   ];
 }
 
-// Sections in print order. A later feature adds its own entry here (for example purchase orders after artworks).
+// Sections in print order. po.js adds "Purchase orders" after Artworks.
 export const SECTIONS = [
   { id: 'header', title: 'Header', build: headerSection },
   { id: 'photos', title: 'Garment photos', build: photosSection },
@@ -309,7 +356,13 @@ export function initForm(root, app) {
     const refocus = focusId && ids.some((id) => bodies.get(id)?.contains(active));
     for (const s of SECTIONS) {
       if (!ids.includes(s.id)) continue;
-      fill(bodies.get(s.id), s.build(app));
+      // One section that cannot be drawn from a damaged pack must not take the form with it.
+      try {
+        fill(bodies.get(s.id), s.build(app));
+      } catch (err) {
+        console.warn(`The ${s.title} section could not be drawn.`, err);
+        fill(bodies.get(s.id), h('p', { class: 'empty' }, 'This section could not be shown for this pack. The other sections still work.'));
+      }
     }
     if (refocus) root.querySelector(`[data-testid="${CSS.escape(focusId)}"]`)?.focus({ preventScroll: true });
   };
@@ -320,7 +373,11 @@ export function initForm(root, app) {
   // The AI buttons start disabled; once the server has said whether AI is available, draw them again.
   getConfig().then(() => render(['flats', 'measurements', 'materials', 'construction']));
   app.subscribe((_pack, change) => {
-    const ids = change?.sections === 'all' ? all : (change?.sections || []);
+    const ids = change?.sections === 'all' ? all : [...(change?.sections || [])];
+    // Sections that follow the rest of the pack are redrawn too, unless the change came from inside them.
+    for (const s of SECTIONS) {
+      if (s.follow && !ids.includes(s.id) && !bodies.get(s.id).contains(document.activeElement)) ids.push(s.id);
+    }
     if (ids.length) render(ids);
   });
 }

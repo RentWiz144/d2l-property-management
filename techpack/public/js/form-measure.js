@@ -63,7 +63,7 @@ function rowCard(app, row, sizes, base) {
     h('div', { class: 'pom-head' },
       h('span', { class: 'pom-letter', 'aria-hidden': 'true' }, L),
       field(`Point of measure ${L}`, { testid: `row-${L}-name`, value: row.name, class: 'pom-name', onInput: (v) => edit((r) => { r.name = v; }) }),
-      field(`Tol +/- (${unit})`, { testid: `tol-${L}`, value: showLen(row.tol, unit), inputmode: 'decimal', class: 'pom-tol', onInput: (v) => edit((r) => { r.tol = readLen(v, unit); }) })),
+      field(`Tol +/- (${unit})`, { testid: `tol-${L}`, value: showLen(row.tol, unit), inputmode: 'decimal', class: 'pom-tol', attrs: { 'aria-label': `Tol +/- (${unit}), row ${L}` }, onInput: (v) => edit((r) => { r.tol = readLen(v, unit); }) })),
     h('div', { class: 'cells' }, sizes.map(cell)),
     issues.length ? h('p', { class: 'hint pom-issues', testid: `issues-${L}` }, `Grading leaves cells empty: ${[...new Set(issues)].join('; ')}.`) : null,
     h('div', { class: 'pom-actions' },

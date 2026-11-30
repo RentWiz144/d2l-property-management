@@ -234,6 +234,9 @@ input[type="color"].input { padding: 2px; width: 56px; cursor: pointer; }
   color: var(--silver);
 }
 .sheet-no { color: var(--muted); }
+.sheet-caption { overflow-wrap: anywhere; }
+/* Where sheets are laid out, unseen, to find out how much fits on a page (see preview.js). */
+.measure { position: absolute; left: 0; top: 0; width: 0; height: 0; overflow: hidden; visibility: hidden; pointer-events: none; }
 .sheet-long { font: 500 12px/1.3 var(--font-text); letter-spacing: 0; text-transform: none; color: var(--danger); }
 @media screen {
   .sheet { zoom: var(--sheet-zoom, 1); box-shadow: 0 0 0 1px var(--line), 0 12px 40px #000; }
@@ -248,8 +251,9 @@ input[type="color"].input { padding: 2px; width: 56px; cursor: pointer; }
 }
 @media (max-width: 899px) {
   .bar-end { margin-left: 0; }
-  .btn, .input { min-height: 40px; }
-  .cell-step .input { min-height: 32px; }
+  .btn, .input, .check { min-height: 40px; }
+  .cell-step .input { min-height: 40px; }
+  .check input { width: 20px; height: 20px; }
   .preview-col { padding: 12px; }
 }
 @media (max-width: 380px) {
@@ -257,6 +261,32 @@ input[type="color"].input { padding: 2px; width: 56px; cursor: pointer; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .btn, .input { transition: border-color 0.12s ease, box-shadow 0.12s ease; }
+}
+
+.input.is-bad, .input.is-bad:hover { border-color: var(--danger); box-shadow: inset 0 0 0 1px var(--danger); }
+.input[readonly] { color: var(--silver); border-style: dashed; }
+
+/* ---- purchase orders ---- */
+.po-pick { min-width: 0; flex: 1 1 200px; }
+.po-status { font: 700 12px/1.3 var(--font-display); letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink); padding: 6px 10px; border: 1px solid var(--line); border-left: 3px solid var(--silver); border-radius: var(--r-input); }
+.po-status.is-issued { border-left-color: var(--success); }
+.po-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin: 0; }
+.po-facts dt { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); padding-top: 2px; }
+.po-facts dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
+.po-cw { display: flex; align-items: center; gap: 8px; font-weight: 700; min-width: 0; }
+.po-cw-no { display: grid; place-items: center; flex: none; width: 26px; height: 26px; border: 1px solid var(--silver); border-radius: var(--r-input); font: 700 12px/1 var(--font-display); }
+.po-cw-name { overflow-wrap: anywhere; }
+.po-line .cell, .po-totals .cell { margin: 0; }
+.po-size-total strong { display: block; text-align: center; font-variant-numeric: tabular-nums; padding: 4px 0; }
+.po-line-foot { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: end; }
+.po-sum { display: grid; gap: 4px; }
+.po-sum strong { min-height: 34px; display: flex; align-items: center; font-size: 15px; font-variant-numeric: tabular-nums; }
+.po-sum-wide { grid-column: 2 / -1; justify-items: end; text-align: right; }
+.po-price { max-width: 160px; }
+@media screen {
+  /* Sheets the Print selector leaves out are dimmed in the preview. */
+  body[data-print-scope="pack"] .sheet-slot[data-kind="po"],
+  body[data-print-scope="po"] .sheet-slot[data-kind="pack"] { opacity: 0.35; }
 }
 
 .pom-issues { color: var(--ink); border-left: 2px solid var(--danger); padding-left: 8px; }

@@ -118,6 +118,7 @@ function drawPhoto() {
   fill(parts.photo,
     thumb(st.image, 'No photo', 'Photo of the garment being worn'),
     fileButton(st.image ? 'Replace photo' : 'Choose photo', {
+      name: st.image ? 'Replace photo of the garment being worn' : 'Choose photo of the garment being worn',
       testid: 'finder-photo',
       onFiles: async ([file]) => {
         try {

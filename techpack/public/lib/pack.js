@@ -315,8 +315,9 @@ function cleanArtworks(list) {
 function cleanLabelImages(list) {
   const out = [];
   for (const entry of objects(list)) {
-    if ('dataUrl' in entry) { const slot = imageSlot(entry); if (slot) out.push(slot); }
-    else { const slot = imageSlot(entry.image); if (slot) out.push({ ...entry, image: slot }); }
+    // A caption that is not text (an object, a list) becomes "": it is printed, so it must be text.
+    if ('dataUrl' in entry) { const slot = imageSlot(entry); if (slot) out.push('label' in slot ? { ...slot, label: str(slot.label) } : slot); }
+    else { const slot = imageSlot(entry.image); if (slot) out.push({ ...entry, label: str(entry.label), image: slot }); }
   }
   return out;
 }

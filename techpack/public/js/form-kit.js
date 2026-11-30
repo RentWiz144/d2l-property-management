@@ -1,5 +1,5 @@
 // Building blocks shared by the form sections: labelled fields, buttons, image slots.
-import { h, nextId } from './dom.js';
+import { h, nextId, str } from './dom.js';
 import { fileToImage, imageSrc, isImage } from './images.js';
 import { parseNum, numToCell } from '../lib/grading.js';
 import { toInches, toCm, fmt } from '../lib/units.js';
@@ -7,9 +7,9 @@ import { aiOffReason } from './ai.js';
 
 /** A stored centimetre value as the text to show in the pack's unit. Text such as "n/a" is shown as typed. */
 export function showLen(v, unit) {
-  if (unit !== 'in') return v === null || v === undefined ? '' : String(v);
-  const n = parseNum(typeof v === 'number' ? v : String(v ?? ''));
-  return n === null ? String(v ?? '') : fmt(toInches(n), 'in');
+  if (unit !== 'in') return str(v);
+  const n = parseNum(typeof v === 'number' ? v : str(v));
+  return n === null ? str(v) : fmt(toInches(n), 'in');
 }
 
 /** What the user typed in the pack's unit, as the centimetre text to store. Text that is not a number is kept. */
@@ -67,10 +67,13 @@ export function button(label, { testid, onClick, kind = '', title, pressed, disa
   }, label);
 }
 
-/** A button that opens the file picker. The real file input sits inside it so the keyboard and tests reach it. */
-export function fileButton(label, { testid, accept = 'image/*', multiple = false, onFiles, kind = '' }) {
+/**
+ * A button that opens the file picker. The real file input sits inside it so the keyboard and tests reach it.
+ * `name` is what a screen reader calls it ("Choose front photo"), since several on the page read "Choose image".
+ */
+export function fileButton(label, { testid, name, accept = 'image/*', multiple = false, onFiles, kind = '' }) {
   const input = h('input', {
-    type: 'file', class: 'file-input', testid, accept, multiple,
+    type: 'file', class: 'file-input', testid, accept, multiple, 'aria-label': name || label,
     onChange: async (e) => {
       const files = [...(e.target.files || [])];
       e.target.value = '';
@@ -98,12 +101,13 @@ export async function readImages(app, files, maxEdge = 1600) {
 /** A small picture of a stored image, or a framed placeholder when there is none. */
 export function thumb(image, emptyText, alt = '') {
   if (!isImage(image)) return h('div', { class: 'thumb thumb-empty' }, emptyText);
-  return h('div', { class: 'thumb' }, h('img', { src: imageSrc(image), alt, loading: 'lazy' }));
+  return h('div', { class: 'thumb' }, h('img', { src: imageSrc(image), alt: str(alt), loading: 'lazy' }));
 }
 
 /**
  * One image the pack holds exactly one of (logo, front photo, a flat...).
- * opts: label, testid (on the file input), image, maxEdge, emptyText, onImage(imageOrNull), extra (nodes shown under the buttons)
+ * opts: label, testid (on the file input), image, maxEdge, emptyText, onImage(imageOrNull), extra (nodes shown under the buttons),
+ *       pickName (what the file input is called after "Choose"/"Replace"; the label in lower case if not given)
  */
 export function imageSlot(app, opts) {
   const has = isImage(opts.image);
@@ -112,7 +116,7 @@ export function imageSlot(app, opts) {
     thumb(opts.image, opts.emptyText || 'None yet', opts.label),
     h('div', { class: 'slot-actions' },
       fileButton(has ? 'Replace' : 'Choose image', {
-        testid: opts.testid,
+        testid: opts.testid, name: `${has ? 'Replace' : 'Choose'} ${opts.pickName || opts.label.toLowerCase()}`,
         onFiles: async (files) => {
           const [image] = await readImages(app, files.slice(0, 1), opts.maxEdge);
           if (image) opts.onImage(image);

@@ -1,5 +1,17 @@
 // Tiny element helper. Text always goes in as text nodes, never as markup.
 
+/**
+ * Anything -> text that is safe to show. Text and numbers come back as text; everything else
+ * (null, objects, lists: things a damaged stored pack can hold where text belongs) is "".
+ * Never throws, unlike String() on an object whose toString is not a function.
+ */
+export function str(v) {
+  if (typeof v === 'string') return v;
+  if (typeof v === 'number') return Number.isFinite(v) ? String(v) : '';
+  if (typeof v === 'boolean' || typeof v === 'bigint') return String(v);
+  return '';
+}
+
 const PROPS = new Set(['value', 'checked', 'disabled', 'selected', 'hidden', 'open', 'readOnly', 'multiple', 'htmlFor']);
 
 /**
@@ -20,10 +32,10 @@ export function h(tag, attrs, ...children) {
     else if (key === 'style' && typeof v === 'object') Object.assign(el.style, v);
     else if (key.startsWith('on') && typeof v === 'function') el.addEventListener(key.slice(2).toLowerCase(), v);
     else if (PROPS.has(key)) late.push([key, v]);
-    else el.setAttribute(key, v === true ? '' : String(v));
+    else el.setAttribute(key, v === true ? '' : str(v));
   }
   add(el, children);
-  for (const [key, v] of late) el[key] = v;
+  for (const [key, v] of late) el[key] = key === 'value' ? str(v) : v;
   return el;
 }
 
@@ -31,7 +43,7 @@ function add(el, children) {
   for (const child of children) {
     if (child === null || child === undefined || child === false) continue;
     if (Array.isArray(child)) add(el, child);
-    else el.append(child instanceof Node ? child : document.createTextNode(String(child)));
+    else el.append(child instanceof Node ? child : document.createTextNode(str(child)));
   }
 }
 
