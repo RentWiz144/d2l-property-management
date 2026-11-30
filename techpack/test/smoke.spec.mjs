@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 // Playwright is installed globally, where `require` finds it and a bare ESM import does not.
 const { chromium } = createRequire(import.meta.url)('playwright');
 import { newPack, newRow, letterFor, serializePack, uid } from '../public/lib/pack.js';
-import { newPO } from '../public/lib/po.js';
+import { newPO, issuePO } from '../public/lib/po.js';
 
 export const tid = (id) => `[data-testid="${id}"]`;
 
@@ -56,6 +56,21 @@ export function nextDialog(page, accept = true) {
     // A question that never comes fails the check instead of hanging the whole run.
     const timer = setTimeout(() => { page.off('dialog', onDialog); reject(new Error('the page did not ask anything (no confirm appeared)')); }, 6000);
     page.once('dialog', onDialog);
+  });
+}
+
+/** Accept (or dismiss) the next `n` confirms, which follow one another at once, and return their messages in order. */
+export function nextDialogs(page, n, accept = true) {
+  return new Promise((resolve, reject) => {
+    const messages = [];
+    const onDialog = async (d) => {
+      messages.push(d.message());
+      if (messages.length === n) { clearTimeout(timer); page.off('dialog', onDialog); }
+      if (accept) await d.accept(); else await d.dismiss();
+      if (messages.length === n) resolve(messages);
+    };
+    const timer = setTimeout(() => { page.off('dialog', onDialog); reject(new Error(`the page asked ${messages.length} question(s), not ${n}: ${JSON.stringify(messages)}`)); }, 6000);
+    page.on('dialog', onDialog);
   });
 }
 
@@ -286,7 +301,9 @@ export const checks = [
     await expectValue(page, 'field-styleName', '');
     await expectValue(page, 'field-description', '1st Sample');
     await expectValue(page, 'field-sizeRange', 'XS, S, M, L, XL, 2XL, 3XL');
-    assert.equal(await page.locator('[data-page="cover"] img').count(), 0);
+    // the preview is redrawn a frame after the form (F10: Reset now reads storage before it asks, so the click no longer waits for it)
+    await page.waitForFunction(() => document.querySelectorAll('[data-page="cover"] img').length === 0)
+      .catch(() => assert.fail('the cover still shows a photo after Reset'));
   } },
 ];
 
@@ -296,6 +313,8 @@ export const checks = [
 const COST_NOTE = 'about 8 credits per drawing at 2K; check kie.ai for the current price';
 const AI_ON = { ai: true, passcodeRequired: false, flatCostNote: COST_NOTE, aiBlockedReason: null };
 const SEND_NOTICE = 'This sends the photo to the AI service (kie.ai) to be processed. Continue?';
+// F6: asked before every paid AI action that sends a photo, each time (flats keep their own cost question).
+const PAID_NOTICE = 'This uses a small amount of paid AI credits and sends the photo to the AI service (kie.ai). Continue?';
 const AI_SEPARATOR = '— AI estimate, check before sending —';
 const XSS = '<img src=x onerror=window.__xss=1>';
 
@@ -540,7 +559,7 @@ checks.push(
     await page.waitForFunction((sel) => document.querySelector(sel) && !document.querySelector(sel).disabled, tid('auto-details'));
     const asked = nextDialog(page, false);
     await page.click(tid('auto-details'));
-    assert.equal(await asked, SEND_NOTICE);
+    assert.equal(await asked, PAID_NOTICE);
     await page.waitForTimeout(400);
     assert.deepEqual(state.calls, []);
     assert.equal(await page.inputValue(tid('garment-type')), 'not set');
@@ -551,7 +570,7 @@ checks.push(
     const materials = await page.inputValue(tid('materials'));
     const asked = nextDialog(page, true);
     await page.click(tid('auto-details'));
-    assert.equal(await asked, SEND_NOTICE);
+    assert.equal(await asked, PAID_NOTICE);
     await waitStatus(page, 'The AI account is out of credits.');
     assert.equal(callsTo(state, 'analyze'), 1);
     assert.match(state.calls[0].body.image, /^data:image\/(png|jpeg);base64,/);
@@ -573,12 +592,16 @@ checks.push(
         colours: [{ category: 'main body', description: 'navy' }],
       } });
     await page.fill(tid('materials'), 'Lining: mesh');
-    await page.click(tid('auto-details')); // the notice was accepted once already this session
+    const again = nextDialog(page, true); // F6: asked every time, not once per session
+    await page.click(tid('auto-details'));
+    assert.equal(await again, PAID_NOTICE);
     await waitStatus(page, 'Passcode required.');
     await page.waitForSelector(tid('passcode'));
     assert.equal(await page.inputValue(tid('garment-type')), 'not set');
     await page.fill(tid('passcode'), 'letmein');
+    const third = nextDialog(page, true);
     await page.click(tid('auto-details'));
+    assert.equal(await third, PAID_NOTICE);
     await page.waitForFunction((sel) => document.querySelectorAll(sel).length === 2, '[data-testid^="detail-"][data-testid$="-label"]');
     assert.equal(await page.inputValue(tid('garment-type')), 'jacket');
     assert.equal(await page.inputValue(tid('materials')), `Lining: mesh\n${AI_SEPARATOR}\nShell: midweight nylon\n${XSS}`);
@@ -614,9 +637,10 @@ checks.push(
     await page.waitForFunction(() => document.querySelector('[data-page="cover"] img[data-photo="back"]')?.naturalWidth > 0);
     state.api.flat = () => ({ json: { taskId: 'task_fail_1' } });
     state.api.task = () => ({ json: { state: 'fail', error: 'The drawing was refused by the image model.' } });
-    const asked = nextDialog(page, true);
+    // F6: the other AI actions no longer set the once-per-tab "sends the photo" notice, so the first flat shows it, then the cost
+    const asked = nextDialogs(page, 2);
     await page.click(tid('flat-back-generate'));
-    assert.equal(await asked, `Generating a flat uses paid AI credits (${COST_NOTE}). Continue?`);
+    assert.deepEqual(await asked, [SEND_NOTICE, `Generating a flat uses paid AI credits (${COST_NOTE}). Continue?`]);
     await waitStatus(page, 'The drawing was refused by the image model.');
     const sent = state.calls.find((c) => c.name === 'flat');
     assert.equal(sent.body.view, 'back');
@@ -720,7 +744,9 @@ checks.push(
     await page.fill(tid('finder-name'), 'Orbit shell jacket');
     await page.fill(tid('finder-height'), '178');
     await page.selectOption(tid('finder-size'), 'M');
+    const asked = nextDialog(page, true);
     await page.click(tid('finder-run'));
+    assert.equal(await asked, PAID_NOTICE);
     await page.waitForSelector(tid('finder-import'));
     const sent = state.calls.find((c) => c.name === 'measure').body;
     assert.deepEqual([sent.itemName, String(sent.modelHeight), sent.garmentType], ['Orbit shell jacket', '178', 'jacket']);
@@ -747,7 +773,9 @@ checks.push(
     await page.setInputFiles(tid('finder-photo'), { name: 'model.png', mimeType: 'image/png', buffer: makePng(600, 900, [90, 90, 96]) });
     await page.fill(tid('finder-name'), 'Orbit shell jacket');
     await page.fill(tid('finder-height'), '178');
+    const asked = nextDialog(page, true);
     await page.click(tid('finder-run'));
+    assert.equal(await asked, PAID_NOTICE);
     await page.waitForSelector(tid('finder-import'));
     await page.check(tid('finder-add-0'));
     await page.uncheck(tid('finder-use-0'));
@@ -765,7 +793,9 @@ checks.push(
       { n: 2, x: 0.9, y: 0.42, text: 'Cuff: <u>coverstitch</u>' },
     ] } });
     const before = (await page.inputValue(tid('construction'))).split('\n');
+    const asked = nextDialog(page, true);
     await page.click(tid('auto-points'));
+    assert.equal(await asked, PAID_NOTICE);
     await page.waitForSelector(tid('marker-front-7'), { state: 'attached' });
     const sent = state.calls.find((c) => c.name === 'points').body;
     assert.equal(sent.view, 'front');
@@ -886,12 +916,14 @@ function packWith({ name, sizes, rows = 6, paper = 'A4' }) {
 async function freshContext({ browser, baseUrl }, opts = {}) {
   const context = await browser.newContext({ viewport: { width: 1300, height: 900 }, ...opts });
   const problems = [];
-  const open = async () => {
+  // `prepare(page)` runs before the page is loaded (to answer /api/* or set a test hook).
+  const open = async (prepare) => {
     const p = await context.newPage();
     p.setDefaultTimeout(8000);
     p.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
     p.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
     await p.route(/fonts\.(googleapis|gstatic)\.com/, (route) => route.fulfill({ status: 200, contentType: 'text/css', body: '' }));
+    if (prepare) await prepare(p);
     await p.goto(baseUrl, { waitUntil: 'load' });
     await p.waitForSelector('body[data-ready="true"]');
     return p;
@@ -936,7 +968,9 @@ checks.push(
     const col = lines[0].indexOf('M');
     assert.equal(lines[1][col], sheet.value, 'CSV cell and sheet cell');
     assert.equal(lines[1][2], sheet.tol, 'CSV tolerance and sheet tolerance');
-    assert.match(sheet.value, /^54\.\d$/);
+    // F12: centimetres keep up to 2 decimals, so nothing typed to a quarter is rounded away
+    assert.equal(sheet.value, '54.25');
+    assert.equal(sheet.tol, '0.75');
   } },
   { name: 'A6 phone 390px: step inputs and "Does not grade" are at least 40px tall', async fn({ page }) {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -1491,6 +1525,676 @@ checks.push(
     await page.waitForFunction(([sel, v]) => ![...document.querySelectorAll(`${sel} option`)].some((o) => o.value === v), [tid('pack-select'), pack.id]);
     await page.selectOption(tid('pack-select'), state.poPackId);
     await expectValue(page, 'po-number', 'PO-CZ-PO-1-01');
+  } },
+);
+
+// ---- Final review fixes (F1 to F15) --------------------------------------------------------
+// Each check opens its own browser context (its own storage), so they do not lean on one another.
+
+const HANG = Symbol('never answered');
+/** Answer /api/* on one page from `api[name]` (a function returning {status, json} or HANG). -> the calls made. */
+async function fakeApi(page, api) {
+  const calls = [];
+  await page.route('**/api/**', async (route) => {
+    const req = route.request();
+    const name = new URL(req.url()).pathname.replace(/^\/api\//, '');
+    let body = null;
+    try { body = req.postDataJSON(); } catch { body = null; }
+    if (name !== 'config') calls.push({ name, body });
+    const handler = api[name];
+    if (!handler) return name === 'config' ? route.fallback() : route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"Unexpected call in the smoke test."}' });
+    const out = await handler({ body });
+    if (out === HANG) return undefined; // left unanswered: only the page's own time limit ends it
+    return route.fulfill({ status: out.status ?? 200, contentType: 'application/json', body: JSON.stringify(out.json) }).catch(() => {});
+  });
+  return calls;
+}
+const count = (calls, name) => calls.filter((c) => c.name === name).length;
+const noticeText = (page) => page.textContent(tid('notice'));
+const waitNotice = (page, wanted) => waitText(page, 'notice', wanted);
+
+/** A pack with one colourway ("Black") and a draft order: M 20 + L 10 at 12.5. */
+async function draftOrder(page, { m = '20', l = '10', price = '12.5' } = {}) {
+  await page.fill(tid('field-styleNumber'), 'CZ-PO-1');
+  await page.fill(tid('field-styleName'), 'Order Jacket');
+  await page.click(tid('add-colourway'));
+  await page.fill(tid('colourway-0-name'), 'Black');
+  await page.waitForFunction((sel) => document.querySelector(sel) && !document.querySelector(sel).disabled, tid('po-new'));
+  await page.click(tid('po-new'));
+  await expectValue(page, 'po-number', 'PO-CZ-PO-1-01');
+  await page.fill(tid('po-qty-0-M'), m);
+  if (l) await page.fill(tid('po-qty-0-L'), l);
+  if (price) await page.fill(tid('po-price-0'), price);
+  await waitSaved(page);
+}
+async function issueOrder(page) {
+  const asked = nextDialog(page, true);
+  await page.click(tid('po-issue'));
+  assert.match(await asked, /^Issue this purchase order\?/);
+  await waitText(page, 'po-status', 'Issued');
+  await waitSaved(page);
+}
+/** The order shown is issued and still has the quantities it was issued with (M 20, L 10 at 12.5). */
+async function expectIssuedAsIssued(page, who) {
+  await waitText(page, 'po-status', 'Issued');
+  await expectValue(page, 'po-qty-0-M', '20');
+  await expectValue(page, 'po-qty-0-L', '10');
+  assert.equal(await page.isEditable(tid('po-qty-0-M')), false, `${who}: the issued order can be edited`);
+  await waitPo(page, 'USD 375.00');
+  const sheet = await page.$$eval('[data-page="po"] .po-table tbody tr[data-cw] td.col-num', (els) => els.map((e) => e.textContent.trim()).filter(Boolean));
+  assert.deepEqual(sheet.slice(0, 4), ['20', '10', '30', '12.50'], `${who}: quantities on the sheet`);
+  assert.match(await poText(page), /Issued \d{4}-\d{2}-\d{2} against tech pack Rev 1/);
+}
+
+/**
+ * Tab A issues the order while tab B has typing that is not saved yet. -> both tabs, with B
+ * holding a changed quantity (99) and a new style name, and knowing A has saved.
+ */
+async function staleTabs(ctx) {
+  const fresh = await freshContext(ctx);
+  const a = await fresh.open();
+  await draftOrder(a);
+  const b = await fresh.open();
+  await expectValue(b, 'po-qty-0-M', '20');
+  // B types without ever pausing for the quarter second after which the page saves
+  await b.evaluate((sel) => {
+    const input = document.querySelector(sel);
+    let n = 0;
+    const type = () => { n += 1; input.value = `Typed in tab B ${n}`; input.dispatchEvent(new Event('input', { bubbles: true })); };
+    type();
+    window.__typing = setInterval(type, 50);
+  }, tid('field-styleName'));
+  await b.fill(tid('po-qty-0-M'), '99');
+  await issueOrder(a);
+  await waitNotice(b, 'This pack was changed in another tab.');
+  assert.match(await b.inputValue(tid('field-styleName')), /^Typed in tab B \d+$/);
+  await expectValue(b, 'po-qty-0-M', '99');
+  return { ...fresh, a, b };
+}
+const stopTyping = (page) => page.evaluate(() => clearInterval(window.__typing));
+
+async function staleChoice(ctx, choice) {
+  const { a, b, context, problems } = await staleTabs(ctx);
+  try {
+    await stopTyping(b);
+    // B's save is refused: the stored pack is newer than the one B opened
+    await b.waitForSelector(tid('stale-notice'));
+    const said = (await b.textContent(tid('stale-notice'))).replace(/\s+/g, ' ');
+    assert.match(said, /was saved in another tab/);
+    assert.deepEqual(await b.$$eval(`${tid('stale-notice')} button`, (els) => els.map((e) => e.textContent)), ['Load the other tab\'s version', 'Keep mine and overwrite']);
+    await waitText(b, 'save-status', 'Not saved: changed in another tab.');
+    await expectValue(b, 'po-qty-0-M', '99'); // B's edits are still on the page
+    const typed = await b.inputValue(tid('field-styleName'));
+    assert.match(typed, /^Typed in tab B \d+$/);
+    // nothing of B's has reached storage: a third tab sees the pack as A left it
+    const c = await context.newPage();
+    await c.goto(ctx.baseUrl, { waitUntil: 'load' });
+    await ready(c);
+    await expectValue(c, 'field-styleName', 'Order Jacket');
+    await expectIssuedAsIssued(c, 'a third tab');
+    await c.close();
+    if (choice === 'keep') {
+      await b.screenshot({ path: path.join(ctx.outDir, 'f1-stale-tab-notice.png'), clip: { x: 0, y: 0, width: 1300, height: 300 } });
+      await b.click(tid('stale-keep'));
+      await waitSaved(b);
+      await expectValue(b, 'field-styleName', typed); // B's own edit is kept and stored...
+      await expectValue(a, 'field-styleName', typed); // ...and reaches tab A
+    } else {
+      await b.click(tid('stale-load'));
+      await expectValue(b, 'field-styleName', 'Order Jacket');
+      await waitSaved(b);
+    }
+    await b.waitForSelector(tid('stale-notice'), { state: 'hidden' });
+    await expectIssuedAsIssued(b, `tab B after "${choice}"`); // the order A issued, not B's draft with 99
+    for (const [page, who] of [[a, 'tab A'], [b, 'tab B']]) {
+      await page.reload();
+      await ready(page);
+      await expectIssuedAsIssued(page, `${who} after a reload`);
+      await expectValue(page, 'field-styleName', choice === 'keep' ? typed : 'Order Jacket');
+      assert.equal(await page.isVisible(tid('stale-notice')), false);
+    }
+    assert.deepEqual(problems, []);
+  } finally {
+    await context.close();
+  }
+}
+
+checks.push(
+  { name: 'F1 stale tab, "Keep mine and overwrite": the notice has two buttons; the order issued in the other tab stays issued with its quantities (screenshot)', fn: (ctx) => staleChoice(ctx, 'keep') },
+  { name: 'F1 stale tab, "Load the other tab\'s version": this tab\'s edits go, the issued order stays as issued', fn: (ctx) => staleChoice(ctx, 'load') },
+  { name: 'F1 a stale tab closed without choosing does not write over the issued order (page-close save)', async fn(ctx) {
+    const { a, b, context, problems } = await staleTabs(ctx);
+    try {
+      await b.reload(); // still typing: the page-close write must not put B's draft over A's issued order
+      await ready(b);
+      await expectIssuedAsIssued(b, 'tab B after closing');
+      await a.reload();
+      await ready(a);
+      await expectIssuedAsIssued(a, 'tab A');
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } },
+  { name: 'F2 unit price 12.345 x 100 prints "12.345" and "1,234.50"; 12.5 prints "12.50"; more than 4 decimals is marked', async fn(ctx) {
+    const { open, context, problems } = await freshContext(ctx);
+    try {
+      const page = await open();
+      await draftOrder(page, { m: '100', l: '', price: '12.345' });
+      await waitText(page, 'po-amount-0', 'USD 1,234.50');
+      await waitPo(page, 'USD 1,234.50');
+      const cells = () => page.$$eval('[data-page="po"] .po-table tbody tr[data-cw] td.col-money', (els) => els.map((e) => e.textContent.trim()));
+      await page.waitForFunction(() => document.querySelector('[data-page="po"] .po-table tbody tr[data-cw] td.col-money')?.textContent.trim() === '12.345');
+      assert.deepEqual(await cells(), ['12.345', 'USD 1,234.50']);
+      await page.fill(tid('po-price-0'), '12.5');
+      await page.waitForFunction(() => document.querySelector('[data-page="po"] .po-table tbody tr[data-cw] td.col-money')?.textContent.trim() === '12.50');
+      assert.deepEqual(await cells(), ['12.50', 'USD 1,250.00']);
+      await page.fill(tid('po-price-0'), '12.34567');
+      await page.waitForFunction((sel) => document.querySelector(sel)?.getAttribute('aria-invalid') === 'true', tid('po-price-0'));
+      await waitText(page, 'po-invalid', '1 price needs fixing');
+      await waitText(page, 'po-amount-0', 'USD 0.00');
+      // an issued order shows the price in the form the way it prints
+      await page.fill(tid('po-price-0'), '12.345');
+      await issueOrder(page);
+      await expectValue(page, 'po-price-0', '12.345');
+      await waitPo(page, 'USD 1,234.50');
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } },
+  { name: 'F3 issuing refuses while a colourway with quantities has no unit price', async fn(ctx) {
+    const { open, context, problems } = await freshContext(ctx);
+    try {
+      const page = await open();
+      await draftOrder(page, { price: '' });
+      let asked = 0;
+      const counter = (d) => { asked += 1; d.dismiss().catch(() => {}); };
+      page.on('dialog', counter);
+      try {
+        await page.click(tid('po-issue'));
+        await waitNotice(page, 'Enter a unit price for every colourway that has quantities first.');
+      } finally { page.off('dialog', counter); }
+      assert.equal(asked, 0, 'nothing to confirm while the order cannot be issued');
+      assert.match(await page.textContent(tid('po-status')), /^\s*Draft/);
+      await page.fill(tid('po-price-0'), '12.5');
+      await issueOrder(page);
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } },
+  { name: 'F4 issuing refuses a number that another issued order already uses, whatever its case or spacing', async fn(ctx) {
+    const { open, context, problems } = await freshContext(ctx);
+    try {
+      const page = await open();
+      await draftOrder(page);
+      await issueOrder(page);
+      await page.click(tid('po-duplicate'));
+      await expectValue(page, 'po-number', 'PO-CZ-PO-1-02');
+      await page.fill(tid('po-number'), '  po-cz-po-1-01 ');
+      let asked = 0;
+      const counter = (d) => { asked += 1; d.dismiss().catch(() => {}); };
+      page.on('dialog', counter);
+      try {
+        await page.click(tid('po-issue'));
+        await waitNotice(page, 'Another issued purchase order already uses this number.');
+      } finally { page.off('dialog', counter); }
+      assert.equal(asked, 0);
+      assert.match(await page.textContent(tid('po-status')), /^\s*Draft/);
+      await page.fill(tid('po-number'), 'PO-CZ-PO-1-02');
+      await issueOrder(page);
+      assert.equal(await page.locator(`${tid('po-select')} option`).count(), 2);
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } },
+  { name: 'F5 a purchase order with 40 lines of notes runs over further sheets: totals with the table, signatures last, PDF pages = sheets, A4 and US Letter (screenshot)', async fn(ctx) {
+    const { open, context, problems } = await freshContext(ctx);
+    try {
+      const page = await open();
+      const pack = packWith({ name: 'Forty note lines', sizes: ['S', 'M', 'L'], rows: 3 });
+      pack.colourways = [{ id: uid(), name: 'Black', colours: [] }, { id: uid(), name: 'Silver', colours: [] }];
+      const po = newPO(pack, 'PO-NOTES-01');
+      const noteLines = Array.from({ length: 40 }, (_, i) => `Note ${i + 1}: carton ${i + 1} holds 10 units, size stickers on the short side.`);
+      Object.assign(po, { manufacturer: 'Northside Garments Ltd', shipTo: 'ChoZen Warehouse', notes: noteLines.join('\n') });
+      for (const cw of pack.colourways) { po.qty[cw.id] = { M: '10', L: '5' }; po.price[cw.id] = '8'; }
+      pack.pos = [po];
+      await importPack(page, pack);
+      for (const paper of ['A4', 'Letter']) {
+        await setPaper(page, paper);
+        const sheets = (await expectPaged(page, paper, { po: 2 })).filter((s) => s.page === 'po');
+        assert.deepEqual(sheets.map((s) => s.title), sheets.map((_, i) => `Purchase order (${i + 1} of ${sheets.length})`));
+        const per = await page.$$eval('[data-page="po"]', (els) => els.map((e) => ({
+          notes: [...e.querySelectorAll('.po-note')].map((n) => n.textContent),
+          heading: e.querySelector('.po-notes .doc-h')?.textContent || '',
+          total: e.querySelectorAll('.po-table tr.is-total').length,
+          rows: e.querySelectorAll('.po-table tr[data-cw]').length,
+          sign: e.querySelectorAll('.po-sign').length,
+        })));
+        assert.deepEqual(per.flatMap((s) => s.notes), noteLines, `${paper}: every note line once, in order`);
+        assert.deepEqual(per.map((s) => s.total), per.map((_, i) => (i === 0 ? 1 : 0)), `${paper}: the totals row is on the sheet with the table`);
+        assert.equal(per[0].rows, 2);
+        assert.deepEqual(per.map((s) => s.sign), per.map((_, i) => (i === per.length - 1 ? 1 : 0)), `${paper}: signatures on the last sheet only`);
+        assert.equal(per.find((s) => s.notes.length).heading, 'Notes');
+        assert.equal(per[per.length - 1].heading, 'Notes (continued)');
+      }
+      await setPaper(page, 'A4');
+      await page.waitForTimeout(120);
+      await page.emulateMedia({ media: 'print' });
+      await page.locator('.sheet[data-page="po"]').nth(1).screenshot({ path: path.join(ctx.outDir, 'f5-po-notes-continued.png') });
+      await page.emulateMedia({ media: null });
+      // one endless paragraph is cut at spaces and runs on as well
+      const long = packWith({ name: 'One long note', sizes: ['S', 'M', 'L'], rows: 3 });
+      long.colourways = [{ id: uid(), name: 'Black', colours: [] }];
+      const po2 = newPO(long, 'PO-NOTES-02');
+      po2.notes = Array.from({ length: 1500 }, (_, i) => `word${i}`).join(' ');
+      po2.qty[long.colourways[0].id] = { M: '1' };
+      long.pos = [po2];
+      await importPack(page, long);
+      await expectPaged(page, 'A4', { po: 2 });
+      const words = (await page.$$eval('[data-page="po"] .po-note', (els) => els.map((e) => e.textContent).join(' '))).split(/\s+/);
+      assert.equal(words.length, 1500);
+      assert.equal(words[1499], 'word1499');
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } },
+  { name: 'F6 every paid AI action asks every time: the second use asks again, and declining sends nothing', async fn(ctx) {
+    const { open, context, problems } = await freshContext(ctx);
+    try {
+      let calls;
+      const page = await open(async (p) => {
+        calls = await fakeApi(p, {
+          config: () => ({ json: AI_ON }),
+          analyze: () => ({ json: { garmentType: 'jacket', materials: ['Shell: nylon'], construction: [], details: [], colours: [] } }),
+          points: () => ({ json: { points: [{ n: 1, x: 0.5, y: 0.2, text: 'Neck binding' }] } }),
+          measure: () => ({ json: { measurements: [{ name: 'Chest width', cm: 54, how: 'Straight across' }], notes: '' } }),
+        });
+      });
+      await page.setInputFiles(tid('photo-front'), { name: 'front.png', mimeType: 'image/png', buffer: makePng(600, 800) });
+      await page.waitForFunction((sel) => document.querySelector(sel) && !document.querySelector(sel).disabled, tid('auto-details'));
+      await page.waitForSelector(tid('markers-stage'));
+      const use = async (id, name, accept) => {
+        const asked = nextDialog(page, accept);
+        await page.click(tid(id));
+        assert.equal(await asked, PAID_NOTICE, `${id} asks`);
+        if (accept) await page.waitForFunction(() => document.body.dataset.aiBusy === 'false');
+        else await page.waitForTimeout(300);
+        return count(calls, name);
+      };
+      for (const [id, name] of [['auto-details', 'analyze'], ['auto-points', 'points']]) {
+        assert.equal(await use(id, name, true), 1, `${id}: first use sends`);
+        assert.equal(await use(id, name, false), 1, `${id}: declining the second time sends nothing`);
+        assert.equal(await use(id, name, true), 2, `${id}: accepting sends again`);
+      }
+      await page.click(tid('finder-open'));
+      await page.setInputFiles(tid('finder-photo'), { name: 'model.png', mimeType: 'image/png', buffer: makePng(600, 900, [90, 90, 96]) });
+      await page.fill(tid('finder-name'), 'Jacket');
+      await page.fill(tid('finder-height'), '178');
+      assert.equal(await use('finder-run', 'measure', true), 1);
+      assert.equal(await use('finder-run', 'measure', false), 1, 'finder: declining the second time sends nothing');
+      assert.equal(await use('finder-run', 'measure', true), 2);
+      forgive(problems, 0, /favicon/);
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } },
+  { name: 'F7 a save that fails twice is tried again until it works; the edit survives a reload, an other-tab message and a page close', async fn(ctx) {
+    const { open, context } = await freshContext(ctx);
+    try {
+      const page = await open();
+      await waitSaved(page);
+      // the next `n` writes of a pack fail the way a full disk does
+      const failNext = (n) => page.evaluate((times) => {
+        window.__realPut ||= IDBObjectStore.prototype.put;
+        window.__putFailed = 0;
+        IDBObjectStore.prototype.put = function put(...args) {
+          if (this.name === 'packs' && window.__putFailed < times) { window.__putFailed += 1; throw new DOMException('The quota has been exceeded.', 'QuotaExceededError'); }
+          return window.__realPut.apply(this, args);
+        };
+      }, n);
+      await failNext(2);
+      await page.fill(tid('field-styleName'), 'Saved on the third try');
+      await waitText(page, 'save-status', 'Not saved');
+      await waitNotice(page, 'could not be saved');
+      // another tab's message must not replace a pack whose edits have not reached storage
+      await page.evaluate(() => new BroadcastChannel('chozen-techpack').postMessage({ type: 'save', id: document.querySelector('[data-testid="pack-select"]').value }));
+      await page.waitForTimeout(400);
+      await expectValue(page, 'field-styleName', 'Saved on the third try');
+      // no further edit: the page retries by itself (after 2 s, then 5 s)
+      await page.waitForFunction((sel) => document.querySelector(sel)?.textContent.trim() === 'Saved', tid('save-status'), { timeout: 20000 });
+      assert.equal(await page.evaluate(() => window.__putFailed), 2);
+      assert.ok(!/could not be saved/.test(await noticeText(page)), 'the "could not be saved" notice is cleared once the write succeeds');
+      await page.reload();
+      await ready(page);
+      await expectValue(page, 'field-styleName', 'Saved on the third try');
+      // a failed save is retried on the next edit...
+      await failNext(1);
+      await page.fill(tid('field-company'), 'Failed once');
+      await waitText(page, 'save-status', 'Not saved');
+      await page.fill(tid('field-designer'), 'Next edit');
+      await page.waitForFunction((sel) => document.querySelector(sel)?.textContent.trim() === 'Saved', tid('save-status'), { timeout: 1500 })
+        .catch(() => assert.fail('the next edit did not retry the failed save'));
+      // ...and is part of what is written when the page closes
+      await failNext(1);
+      await page.fill(tid('field-mainFabric'), 'Kept at close');
+      await waitText(page, 'save-status', 'Not saved');
+      await page.reload();
+      await ready(page);
+      await expectValue(page, 'field-mainFabric', 'Kept at close');
+      await expectValue(page, 'field-company', 'Failed once');
+      await expectValue(page, 'field-designer', 'Next edit');
+    } finally {
+      await context.close();
+    }
+  } },
+  { name: 'F8 an AI request that never answers times out with a message, and "Cancel" stops one that is running; the buttons work again', async fn(ctx) {
+    const { open, context } = await freshContext(ctx);
+    try {
+      let calls;
+      const api = { config: () => ({ json: AI_ON }), analyze: () => HANG };
+      const page = await open(async (p) => {
+        await p.addInitScript(() => { window.__aiTimeoutMs = 700; });
+        calls = await fakeApi(p, api);
+      });
+      await page.setInputFiles(tid('photo-front'), { name: 'front.png', mimeType: 'image/png', buffer: makePng(600, 800) });
+      await page.waitForFunction((sel) => document.querySelector(sel) && !document.querySelector(sel).disabled, tid('auto-details'));
+      const start = async () => { const asked = nextDialog(page, true); await page.click(tid('auto-details')); await asked; };
+      assert.equal(await page.isVisible(tid('ai-cancel')), false, 'no Cancel button while nothing is running');
+      await start();
+      await page.waitForSelector(tid('ai-cancel'));
+      assert.equal(await page.textContent(tid('ai-cancel')), 'Cancel');
+      assert.equal(await page.evaluate(() => document.body.dataset.aiBusy), 'true');
+      await waitStatus(page, 'The AI service took too long to answer. Try again.');
+      await page.waitForSelector(tid('ai-cancel'), { state: 'hidden' });
+      assert.equal(await page.evaluate(() => document.body.dataset.aiBusy), 'false');
+      assert.equal(count(calls, 'analyze'), 1);
+      // Cancel: with a long time limit, only the button ends the wait
+      await page.evaluate(() => { window.__aiTimeoutMs = 60000; });
+      await start();
+      await page.waitForSelector(tid('ai-cancel'));
+      await page.waitForTimeout(300);
+      await page.click(tid('ai-cancel'));
+      await waitStatus(page, 'Cancelled. Nothing was changed.');
+      await page.waitForSelector(tid('ai-cancel'), { state: 'hidden' });
+      assert.equal(await page.evaluate(() => document.body.dataset.aiBusy), 'false');
+      assert.equal(await page.inputValue(tid('materials')), '');
+      // the buttons are free again: the next request goes out and is answered
+      api.analyze = () => ({ json: { garmentType: 'jacket', materials: ['Shell: nylon'], construction: [], details: [], colours: [] } });
+      await start();
+      await page.waitForFunction((sel) => document.querySelector(sel)?.value.includes('Shell: nylon'), tid('materials'));
+      assert.equal(count(calls, 'analyze'), 3);
+    } finally {
+      await context.close();
+    }
+  } },
+  { name: 'F9 deleting construction line two of four removes its marker; the marker for "three" stays where it was placed, now numbered 2', async fn(ctx) {
+    const { open, context, problems } = await freshContext(ctx);
+    try {
+      const page = await open();
+      await page.setInputFiles(tid('photo-front'), { name: 'front.png', mimeType: 'image/png', buffer: makePng(900, 1100) });
+      await page.fill(tid('construction'), 'one\ntwo\nthree\nfour');
+      await page.waitForSelector(tid('markers-stage'));
+      const stage = page.locator(tid('markers-stage'));
+      await stage.scrollIntoViewIfNeeded();
+      const box = await stage.boundingBox();
+      for (const [x, y] of [[0.2, 0.2], [0.5, 0.4], [0.7, 0.6], [0.4, 0.8]]) {
+        await stage.click({ position: { x: box.width * x, y: box.height * y } });
+        await page.waitForTimeout(60);
+      }
+      await page.waitForSelector(tid('marker-front-4'), { state: 'attached' });
+      const [one, three, four] = [await spot(page, 'marker-front-1'), await spot(page, 'marker-front-3'), await spot(page, 'marker-front-4')];
+      await page.fill(tid('construction'), 'one\nthree\nfour');
+      await page.waitForSelector(tid('marker-front-4'), { state: 'detached' });
+      assert.equal(await page.locator('[data-testid^="marker-front-"]').count(), 3);
+      const now = [await spot(page, 'marker-front-1'), await spot(page, 'marker-front-2'), await spot(page, 'marker-front-3')];
+      assert.ok(near(now[0].fx, one.fx, 0.005) && near(now[0].fy, one.fy, 0.005), 'marker 1 did not move');
+      assert.ok(near(now[1].fx, three.fx, 0.005) && near(now[1].fy, three.fy, 0.005), `the marker for "three" is now marker 2 where it was placed (${now[1].fx},${now[1].fy} against ${three.fx},${three.fy})`);
+      assert.ok(near(now[2].fx, four.fx, 0.005) && near(now[2].fy, four.fy, 0.005), 'the marker for "four" is now marker 3 where it was placed');
+      await page.waitForFunction(() => document.querySelectorAll('[data-page="construction"] [data-marker]').length === 3);
+      const listed = await page.locator('[data-page="construction"] [data-point]').evaluateAll((els) => els.map((e) => `${e.textContent.replace(/\s+/g, ' ').trim()}${e.querySelector('.pt-no.is-marked') ? ' *' : ''}`));
+      assert.deepEqual(listed, ['1 one *', '2 three *', '3 four *']);
+      assert.equal(await page.isVisible(tid('notice')), false, 'an edit that can be followed says nothing');
+      // a line typed in between moves the later markers down; typing inside a line moves nothing
+      await page.fill(tid('construction'), 'one\nnew\nthree\nfour');
+      await page.waitForSelector(tid('marker-front-4'), { state: 'attached' });
+      assert.equal(await page.locator(tid('marker-front-2')).count(), 0);
+      const three2 = await spot(page, 'marker-front-3');
+      assert.ok(near(three2.fx, three.fx, 0.005) && near(three2.fy, three.fy, 0.005));
+      await page.fill(tid('construction'), 'one\nnew line\nthree\nfour');
+      await page.waitForTimeout(150);
+      assert.equal(await page.locator('[data-testid^="marker-front-"]').count(), 3);
+      // several lines rewritten at once cannot be followed: markers stay, and the page says so
+      await page.fill(tid('construction'), 'one\nfour\nnew line\nthree');
+      await waitNotice(page, 'The construction list changed. Check that each marker still matches its line.');
+      assert.equal(await page.locator('[data-testid^="marker-front-"]').count(), 3);
+      // the text box kept the focus and what was typed
+      await expectValue(page, 'construction', 'one\nfour\nnew line\nthree');
+      await reloadReady(page);
+      assert.equal(await page.locator('[data-testid^="marker-front-"]').count(), 3);
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } },
+  { name: 'F10 importing over a pack keeps its issued order and says so; Reset and Delete say how many issued orders they delete', async fn(ctx) {
+    const { open, context, problems } = await freshContext(ctx);
+    try {
+      const page = await open();
+      await draftOrder(page);
+      await issueOrder(page);
+      const exported = JSON.parse((await downloadText(page, 'export-pack')).text);
+      assert.equal(exported.pack.savedSeq, undefined, 'the save counter is not part of the exported file');
+      assert.equal(exported.pack.pos[0].status, 'issued');
+      // a file of the same pack in which the order is a draft again with other quantities, and one more without it at all
+      const asDraft = JSON.parse(JSON.stringify(exported));
+      Object.assign(asDraft.pack.pos[0], { status: 'draft', snapshot: null, issuedAt: null, qty: { [asDraft.pack.colourways[0].id]: { M: '999' } } });
+      asDraft.pack.header.styleName = 'From the file';
+      const without = JSON.parse(JSON.stringify(asDraft));
+      without.pack.pos = [];
+      without.pack.header.styleName = 'From the second file';
+      for (const [file, name] of [[asDraft, 'From the file'], [without, 'From the second file']]) {
+        const asked = nextDialog(page, true);
+        await page.setInputFiles(tid('import-pack'), { name: 'pack.techpack.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(file)) });
+        const said = await asked;
+        assert.match(said, /is already here\. Replace it with the version in the file\?/);
+        assert.match(said, /Its 1 issued purchase order will be kept as it is now/);
+        await expectValue(page, 'field-styleName', name);
+        await expectIssuedAsIssued(page, `after importing "${name}"`);
+        await reloadReady(page);
+        await expectValue(page, 'field-styleName', name);
+        await expectIssuedAsIssued(page, `after importing "${name}" and a reload`);
+      }
+      assert.equal(await page.locator(`${tid('pack-select')} option`).count(), 1);
+      // Reset and Delete are the two things that remove an issued order, and they say so
+      const noReset = nextDialog(page, false);
+      await page.click(tid('reset'));
+      assert.match(await noReset, /^Reset this pack\? .*This deletes its 1 issued purchase order as well\. This cannot be undone\.$/);
+      const noDelete = nextDialog(page, false);
+      await page.click(tid('delete-pack'));
+      assert.match(await noDelete, /^Delete "CZ-PO-1 · From the second file" from this browser\? Its 1 issued purchase order will be deleted too\. This cannot be undone\./);
+      await expectIssuedAsIssued(page, 'after declining Reset and Delete');
+      const yesReset = nextDialog(page, true);
+      await page.click(tid('reset'));
+      await yesReset;
+      await expectValue(page, 'field-styleName', '');
+      await reloadReady(page);
+      await expectValue(page, 'field-styleName', '');
+      assert.equal(await page.locator('[data-page="po"]').count(), 0, 'Reset removed the issued order');
+      assert.equal(await page.locator(tid('po-select')).count(), 0);
+      // with no issued order, neither question mentions one
+      const plainReset = nextDialog(page, false);
+      await page.click(tid('reset'));
+      assert.ok(!/issued/.test(await plainReset));
+      const plainDelete = nextDialog(page, false);
+      await page.click(tid('delete-pack'));
+      assert.ok(!/issued/.test(await plainDelete));
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } },
+  { name: 'F11 removing a colourway or a size with quantities in a draft order asks first, with the colourway\'s current name and the units', async fn(ctx) {
+    const { open, context, problems } = await freshContext(ctx);
+    try {
+      const page = await open();
+      await draftOrder(page);
+      await page.fill(tid('colourway-0-name'), 'Onyx'); // renamed after the card was drawn
+      const kept = nextDialog(page, false);
+      await page.click(tid('colourway-0-remove'));
+      assert.equal(await kept, 'Remove colourway "Onyx" and its colours? It has 30 units in draft purchase order PO-CZ-PO-1-01; those quantities will be removed too.');
+      await expectValue(page, 'colourway-0-name', 'Onyx');
+      await expectValue(page, 'po-qty-0-M', '20');
+      // a size that holds quantities (L has 10)
+      await page.fill(tid('field-sizeRange'), 'XS, S, M, XL, 2XL, 3XL');
+      const noSize = nextDialog(page, false);
+      await page.press(tid('field-sizeRange'), 'Tab');
+      assert.equal(await noSize, 'Removing sizes L will delete 10 units entered in draft purchase order PO-CZ-PO-1-01. Continue?');
+      await expectValue(page, 'field-sizeRange', 'XS, S, M, L, XL, 2XL, 3XL');
+      await expectValue(page, 'po-qty-0-L', '10');
+      // a size with nothing in it goes without a question
+      let asked = 0;
+      const counter = (d) => { asked += 1; d.dismiss().catch(() => {}); };
+      page.on('dialog', counter);
+      try {
+        await page.fill(tid('field-sizeRange'), 'XS, S, M, L, XL, 2XL');
+        await page.press(tid('field-sizeRange'), 'Tab');
+        await page.waitForFunction((sel) => !document.querySelector(sel), tid('po-qty-0-3XL'));
+      } finally { page.off('dialog', counter); }
+      assert.equal(asked, 0);
+      // accepting removes the quantities from the draft
+      await page.fill(tid('field-sizeRange'), 'XS, S, M, XL, 2XL');
+      const yesSize = nextDialog(page, true);
+      await page.press(tid('field-sizeRange'), 'Tab');
+      await yesSize;
+      await waitText(page, 'po-total-units', '20');
+      const yes = nextDialog(page, true);
+      await page.click(tid('colourway-0-remove'));
+      assert.match(await yes, /^Remove colourway "Onyx" and its colours\? It has 20 units in draft purchase order PO-CZ-PO-1-01;/);
+      await page.waitForFunction((sel) => !document.querySelector(sel), tid('colourway-0-name'));
+      // a colourway with no quantities is asked about by name only
+      await page.click(tid('add-colourway'));
+      await page.fill(tid('colourway-0-name'), 'Silver');
+      const plain = nextDialog(page, false);
+      await page.click(tid('colourway-0-remove'));
+      assert.equal(await plain, 'Remove colourway "Silver" and its colours?');
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } },
+  { name: 'F12 inches typed to a thousandth (21.375) show again as typed, on the sheet and in the CSV; 54 cm prints "54.0", 54.25 prints "54.25"', async fn(ctx) {
+    const { open, context, problems } = await freshContext(ctx);
+    try {
+      const page = await open();
+      const sheetCell = () => page.$eval('[data-page="pom"] .pom-table tbody tr td.is-base', (td) => td.textContent);
+      const waitCell = (wanted) => page.waitForFunction((t) => document.querySelector('[data-page="pom"] .pom-table tbody tr td.is-base')?.textContent === t, wanted)
+        .catch(async () => assert.fail(`the sheet shows "${await sheetCell()}", wanted "${wanted}"`));
+      const csvCell = async () => {
+        const lines = (await downloadText(page, 'export-csv')).text.replace(/^\uFEFF/, '').split('\r\n').map((l) => l.split(','));
+        return [lines[1][lines[0].indexOf('M')], lines[1][2]];
+      };
+      await page.fill(tid('cell-A-M'), '54');
+      await waitCell('54.0');
+      await page.fill(tid('cell-A-M'), '54.25');
+      await page.fill(tid('tol-A'), '0.75');
+      await waitCell('54.25');
+      assert.deepEqual(await csvCell(), ['54.25', '0.75']);
+      await page.click(tid('unit-toggle'));
+      await expectValue(page, 'cell-A-M', '21.358');
+      await page.fill(tid('cell-A-M'), '21.375');
+      await page.fill(tid('tol-A'), '0.25');
+      await waitCell('21.375');
+      assert.deepEqual(await csvCell(), ['21.375', '0.25']);
+      await reloadReady(page);
+      await expectValue(page, 'cell-A-M', '21.375');
+      await expectValue(page, 'tol-A', '0.25');
+      await waitCell('21.375');
+      await page.fill(tid('cell-A-M'), '18.11');
+      await waitCell('18.11');
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } },
+  { name: 'F13 the set-aside notice has a Download button that saves the set-aside records as one .json file', async fn(ctx) {
+    const { open, context, problems } = await freshContext(ctx);
+    try {
+      const page = await open();
+      await page.evaluate(() => new Promise((resolve, reject) => {
+        const open = indexedDB.open('chozen-techpack');
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const t = open.result.transaction(['packs'], 'readwrite');
+          const loop = { id: 'garbage-1', header: { styleName: 'Garbage' }, big: 10n };
+          loop.self = loop;
+          t.objectStore('packs').put(loop);
+          t.objectStore('packs').put({ id: 'garbage-2', rows: 'not rows', header: 7, big: [1n], when: new Date(0) });
+          t.oncomplete = () => { open.result.close(); resolve(); };
+          t.onerror = () => reject(t.error);
+        };
+      }));
+      await page.reload();
+      await ready(page);
+      await waitNotice(page, '2 saved packs could not be opened and were set aside.');
+      assert.equal(await page.textContent(tid('aside-download')), 'Download');
+      const { text, name } = await downloadText(page, 'aside-download');
+      assert.match(name, /^chozen-techpack-set-aside-\d{4}-\d{2}-\d{2}\.json$/);
+      const file = JSON.parse(text);
+      assert.equal(file.format, 'chozen-techpack-set-aside');
+      assert.deepEqual(file.records.map((r) => r.id).sort(), ['garbage-1', 'garbage-2']);
+      const one = file.records.find((r) => r.id === 'garbage-1');
+      assert.deepEqual([one.header.styleName, one.big, one.self], ['Garbage', '10n', '[circular]']);
+      assert.equal(file.records.find((r) => r.id === 'garbage-2').rows, 'not rows');
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } },
+  { name: 'F15 measurements imported from the finder print an "estimated by AI" footnote until "Measurements confirmed" is ticked', async fn(ctx) {
+    const { open, context, problems } = await freshContext(ctx);
+    try {
+      const page = await open((p) => fakeApi(p, {
+        config: () => ({ json: AI_ON }),
+        measure: () => ({ json: { measurements: [{ name: 'Chest width', cm: 54, how: 'Straight across' }], notes: '' } }),
+      }));
+      const NOTE = 'Some measurements were estimated by AI from a photo. Confirm with a pattern maker.';
+      const footnotes = () => page.$$eval('[data-page="pom"] [data-ai-footnote]', (els) => els.map((e) => e.textContent));
+      assert.deepEqual(await footnotes(), []);
+      assert.equal(await page.locator(tid('measurements-confirmed')).count(), 0, 'nothing to confirm before anything is imported');
+      await page.waitForFunction((sel) => document.querySelector(sel) && !document.querySelector(sel).disabled, tid('finder-open'));
+      await page.click(tid('finder-open'));
+      await page.setInputFiles(tid('finder-photo'), { name: 'model.png', mimeType: 'image/png', buffer: makePng(600, 900, [90, 90, 96]) });
+      await page.fill(tid('finder-name'), 'Jacket');
+      await page.fill(tid('finder-height'), '178');
+      const asked = nextDialog(page, true);
+      await page.click(tid('finder-run'));
+      await asked;
+      await page.waitForSelector(tid('finder-import'));
+      await page.click(tid('finder-import'));
+      await expectValue(page, 'cell-D-M', '54');
+      await page.waitForFunction(() => document.querySelectorAll('[data-page="pom"] [data-ai-footnote]').length > 0);
+      assert.deepEqual([...new Set(await footnotes())], [NOTE]);
+      assert.equal(await visibleInPrint(page, '[data-page="pom"] [data-ai-footnote]'), (await footnotes()).length, 'the footnote prints');
+      assert.equal(await page.isChecked(tid('measurements-confirmed')), false);
+      await reloadReady(page);
+      assert.deepEqual([...new Set(await footnotes())], [NOTE], 'still there after a reload');
+      await page.check(tid('measurements-confirmed'));
+      await page.waitForFunction(() => document.querySelectorAll('[data-page="pom"] [data-ai-footnote]').length === 0);
+      await reloadReady(page);
+      assert.equal(await page.isChecked(tid('measurements-confirmed')), true);
+      assert.deepEqual(await footnotes(), []);
+      await page.uncheck(tid('measurements-confirmed'));
+      await page.waitForFunction(() => document.querySelectorAll('[data-page="pom"] [data-ai-footnote]').length > 0);
+      await expectPaged(page, 'A4');
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
   } },
 );
 

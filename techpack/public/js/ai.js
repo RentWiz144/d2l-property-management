@@ -7,6 +7,10 @@ import { fileToImage, isImage } from './images.js';
 const NOT_SET_UP = 'AI is not set up on this server.';
 const UNREADABLE = 'The server sent an answer that could not be read. Try again.';
 const SEND_NOTICE = 'This sends the photo to the AI service (kie.ai) to be processed. Continue?';
+const PAID_NOTICE = 'This uses a small amount of paid AI credits and sends the photo to the AI service (kie.ai). Continue?';
+const TOO_LONG = 'The AI service took too long to answer. Try again.';
+// How long one request may take before the page gives up on it.
+const TIMEOUT_MS = { flat: 60000, task: 60000, analyze: 90000, points: 90000, measure: 90000 };
 const PASSCODE_KEY = 'chozen-techpack-passcode';
 const NOTICE_KEY = 'chozen-techpack-ai-notice';
 // Request bodies are capped at 4,000,000 bytes by the server; leave room for the rest of the JSON.
@@ -62,8 +66,9 @@ export function aiOffReason() {
 // from, so the message appears next to the button that was pressed. Form sections are rebuilt
 // often; each rebuild asks aiHome() for its home and gets the same element back.
 
-const ui = { text: '', kind: 'idle', home: 'flats', needPasscode: false, busy: false };
+const ui = { text: '', kind: 'idle', home: 'flats', needPasscode: false, busy: false, stop: null, cancelled: false };
 let box = null;
+let cancelBtn = null;
 let statusEl = null;
 let passWrap = null;
 let passInput = null;
@@ -79,7 +84,9 @@ function build() {
     h('label', { class: 'field-label', for: 'ai-passcode' }, 'AI passcode'),
     passInput,
     h('p', { class: 'hint' }, 'Ask whoever runs this server. Kept for this browser tab only.'));
-  box = h('div', { class: 'ai-box' }, statusEl, passWrap);
+  // Shown only while a request is running: stops waiting for it.
+  cancelBtn = h('button', { type: 'button', class: 'btn btn-quiet ai-cancel', testid: 'ai-cancel', hidden: true, onClick: cancelAi }, 'Cancel');
+  box = h('div', { class: 'ai-box' }, h('div', { class: 'ai-line' }, statusEl, cancelBtn), passWrap);
 }
 
 function paint() {
@@ -92,7 +99,8 @@ function paint() {
   const wantPass = !!config?.ai && (config.passcodeRequired || ui.needPasscode);
   if (wantPass && !passWrap.parentNode) box.append(passWrap);
   if (!wantPass && passWrap.parentNode) passWrap.remove();
-  box.hidden = !text && !wantPass;
+  cancelBtn.hidden = !ui.busy;
+  box.hidden = !text && !wantPass && !ui.busy;
   if (document.body) document.body.dataset.aiBusy = String(ui.busy);
 }
 
@@ -130,7 +138,15 @@ export function aiReady(home) {
   return true;
 }
 
-/** The one-time notice before a photo leaves this device. False if the user says no. */
+/**
+ * Asked before every paid AI action that sends a photo (auto-detect details, auto-label
+ * points, the measurement finder), each time it is used. False if the user says no.
+ */
+export function confirmPaid() {
+  return window.confirm(PAID_NOTICE);
+}
+
+/** The once-per-tab notice before a photo is sent for a flat (the cost is asked about every time). */
 export function confirmSend() {
   if (remembered(NOTICE_KEY)) return true;
   if (!window.confirm(SEND_NOTICE)) return false;
@@ -147,30 +163,51 @@ function aborted() {
   return new DOMException('Stopped.', 'AbortError');
 }
 
+/** The Cancel button: stop waiting for the request that is running. */
+function cancelAi() {
+  if (!ui.busy || !ui.stop) return;
+  ui.cancelled = true;
+  ui.stop.abort();
+}
+
 /**
  * Run one AI job with the status line around it. Only one runs at a time.
- * job() resolves to the sentence to show when it worked. If it throws, the message is shown
- * and nothing else happens: the pack is only ever changed by job() itself, at its very end.
- * `stoppedText` is shown instead when the job was abandoned (AbortError).
+ * job(signal) resolves to the sentence to show when it worked. If it throws, the message is
+ * shown and nothing else happens: the pack is only ever changed by job() itself, at its very
+ * end. `signal` is aborted when the user presses Cancel; the job passes it to its requests.
+ * `stoppedText` is shown instead when the job was abandoned (AbortError) for another reason;
+ * `cancelledText` when it was cancelled.
  */
-export async function runAi(home, busyText, job, stoppedText = '') {
+export async function runAi(home, busyText, job, stoppedText = '', cancelledText = 'Cancelled. Nothing was changed.') {
   if (ui.busy) return false;
   ui.busy = true;
+  ui.cancelled = false;
+  ui.stop = new AbortController();
+  const { signal } = ui.stop;
   setAiStatus(busyText, 'busy', home);
+  const finish = (text, kind) => { ui.busy = false; ui.stop = null; setAiStatus(text, kind); };
   try {
-    const done = await job();
-    ui.busy = false;
-    setAiStatus(done || '', done ? 'ok' : 'idle');
+    const done = await job(signal);
+    // Cancel pressed while the answer was being put to use counts as cancelled only if the job agreed.
+    finish(done || '', done ? 'ok' : 'idle');
     return true;
   } catch (err) {
-    ui.busy = false;
-    if (err?.name === 'AbortError') setAiStatus(stoppedText, stoppedText ? 'error' : 'idle');
-    else setAiStatus(err instanceof Error && err.message ? err.message : 'The AI request failed. Nothing was changed.', 'error');
+    if (ui.cancelled && (err?.name === 'AbortError' || signal.aborted)) finish(cancelledText, 'error');
+    else if (err?.name === 'AbortError') finish(stoppedText, stoppedText ? 'error' : 'idle');
+    else finish(err instanceof Error && err.message ? err.message : 'The AI request failed. Nothing was changed.', 'error');
     return false;
   }
 }
 
 // ---- requests ----------------------------------------------------------------------------
+
+/** The time limit for a request to `path`. A test may shorten it with window.__aiTimeoutMs. */
+function timeoutFor(path) {
+  const test = Number(globalThis.__aiTimeoutMs);
+  if (Number.isFinite(test) && test > 0) return test;
+  const name = /api\/([a-z]+)/.exec(path)?.[1];
+  return TIMEOUT_MS[name] ?? 90000;
+}
 
 async function call(path, { method = 'POST', body, signal } = {}) {
   const headers = { Accept: 'application/json' };
@@ -181,15 +218,29 @@ async function call(path, { method = 'POST', body, signal } = {}) {
     if (/[^\x20-\x7e]/.test(pass)) throw new Error('The passcode can only contain plain letters, numbers and symbols.');
     headers['x-techpack-passcode'] = pass;
   }
+  // The request is given up after its time limit, or at once when `signal` is aborted.
+  const stop = new AbortController();
+  let timedOut = false;
+  const onAbort = () => stop.abort();
+  if (signal?.aborted) stop.abort(); else signal?.addEventListener('abort', onAbort, { once: true });
+  const timer = setTimeout(() => { timedOut = true; stop.abort(); }, timeoutFor(path));
   let res;
-  try {
-    res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined, signal, cache: 'no-store' });
-  } catch (err) {
-    if (err?.name === 'AbortError') throw err;
-    throw new Error('Could not reach the server. Check the connection and try again.');
-  }
   let json = null;
-  try { json = await res.json(); } catch { json = null; }
+  try {
+    try {
+      res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined, signal: stop.signal, cache: 'no-store' });
+    } catch (err) {
+      if (timedOut) throw new Error(TOO_LONG);
+      if (err?.name === 'AbortError') throw err;
+      throw new Error('Could not reach the server. Check the connection and try again.');
+    }
+    try { json = await res.json(); } catch { json = null; }
+    if (timedOut) throw new Error(TOO_LONG);
+    if (stop.signal.aborted) throw aborted();
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+  }
   if (!res.ok) {
     // The server explains itself in plain words; show them as they are.
     const err = new Error(typeof json?.error === 'string' && json.error.trim() ? json.error.trim() : `The server returned an error (${res.status}).`);

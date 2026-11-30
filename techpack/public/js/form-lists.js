@@ -1,6 +1,7 @@
 // Form parts that edit lists: colourways, image tiles (details, label images) and artworks.
 import { h, str } from './dom.js';
 import { uid } from '../lib/pack.js';
+import { draftUnits } from '../lib/po.js';
 import { hexToRgb, rgbToHex } from '../lib/colour.js';
 import { field, button, fileButton, imageSlot, readImages, thumb, slot, showLen, readLen } from './form-kit.js';
 import { autoColoursPart } from './colours.js';
@@ -37,8 +38,22 @@ export function coloursSection(app) {
       button('Remove colourway', {
         testid: `colourway-${i}-remove`, kind: 'quiet',
         onClick: () => {
-          if (!window.confirm(`Remove colourway "${str(cw.name) || i + 1}" and its colours?`)) return;
-          app.update((p) => { p.colourways.splice(i, 1); }, SEC);
+          // The card was drawn before the name was last typed into: ask about the colourway as it is now.
+          const now = rows(app.pack.colourways)[i] || cw;
+          const drafts = draftUnits(app.pack, { colourwayId: now.id });
+          const ordered = drafts.units > 0
+            ? ` It has ${drafts.units} unit${drafts.units === 1 ? '' : 's'} in draft purchase order${drafts.orders.length === 1 ? '' : 's'} ${drafts.orders.join(', ')}; those quantities will be removed too.`
+            : '';
+          if (!window.confirm(`Remove colourway "${str(now.name) || `Colourway ${i + 1}`}" and its colours?${ordered}`)) return;
+          app.update((p) => {
+            const [gone] = p.colourways.splice(i, 1);
+            // Draft orders drop its quantities and price; issued orders are frozen and keep theirs.
+            for (const po of Array.isArray(p.pos) ? p.pos : []) {
+              if (!po || typeof po !== 'object' || (po.status === 'issued' && po.snapshot) || !gone?.id) continue;
+              if (po.qty && typeof po.qty === 'object') delete po.qty[gone.id];
+              if (po.price && typeof po.price === 'object') delete po.price[gone.id];
+            }
+          }, SEC);
         },
       })),
     rows(cw.colours).map((c, j) => colourRow(cw, i, c, j)),

@@ -9,7 +9,7 @@ import { packSizes, pickBaseSize, newRow, reletter } from '../lib/pack.js';
 import { gradeRow, gradeIssues, parseNum, numToCell } from '../lib/grading.js';
 import { field, selectField, button, fileButton, thumb, check } from './form-kit.js';
 import { syncLines } from './overlay.js';
-import { measure, aiHome, aiReady, confirmSend, runAi, setAiStatus } from './ai.js';
+import { measure, aiHome, aiReady, confirmPaid, runAi, setAiStatus } from './ai.js';
 
 // ---- matching ----------------------------------------------------------------------------
 
@@ -173,6 +173,9 @@ function importNow() {
     const done = applyImport(p.rows, sizes, size, chosen, extra);
     p.rows = done.rows;
     issues = done.issues;
+    // The printed sheet says so until "Measurements confirmed" is ticked (again, after a new import).
+    p.aiMeasurements = true;
+    p.measurementsConfirmed = false;
     syncLines(p);
   }, { sections: ['measurements', 'flats'] });
   close();
@@ -187,10 +190,10 @@ async function run() {
   if (!st.image) { setAiStatus('Choose a photo of the garment being worn first.', 'error', 'finder'); return; }
   if (!st.name.trim()) { setAiStatus('Enter the name of the item.', 'error', 'finder'); return; }
   if (!st.height.trim()) { setAiStatus('Enter the height of the model.', 'error', 'finder'); return; }
-  if (!aiReady('finder') || !confirmSend()) return;
+  if (!aiReady('finder') || !confirmPaid()) return;
   const height = parseNum(st.height);
-  await runAi('finder', 'Estimating measurements from the photo…', async () => {
-    const result = await measure({ image: st.image, itemName: st.name.trim(), modelHeight: height === null ? st.height.trim() : height, garmentType: app.pack.garmentType });
+  await runAi('finder', 'Estimating measurements from the photo…', async (signal) => {
+    const result = await measure({ image: st.image, itemName: st.name.trim(), modelHeight: height === null ? st.height.trim() : height, garmentType: app.pack.garmentType }, { signal });
     if (!result.measurements.length) throw new Error('The AI could not estimate any measurement from this photo. Try a clearer, front-on photo.');
     st.result = result;
     st.skip = new Set();
@@ -211,7 +214,7 @@ function build() {
       h('div', { class: 'dialog-head' },
         h('h2', { id: 'finder-title' }, 'Measurement finder'),
         button('Close', { testid: 'finder-close', kind: 'quiet', onClick: close })),
-      h('p', { class: 'hint' }, 'Upload a photo of the garment being worn and give the height of the person wearing it. The AI estimates the flat garment measurements for you to review. The photo is sent to the AI service and is not saved in the pack.'),
+      h('p', { class: 'hint' }, 'Upload a photo of the garment being worn and give the height of the person wearing it. The AI estimates the flat garment measurements for you to review. Each estimate uses a small amount of paid AI credits and asks first. The photo is sent to the AI service and is not saved in the pack.'),
       parts.photo,
       h('div', { class: 'grid-2' },
         field('Item name', { testid: 'finder-name', value: st.name, placeholder: 'e.g. zip hoodie', onInput: (v) => { st.name = v; } }),

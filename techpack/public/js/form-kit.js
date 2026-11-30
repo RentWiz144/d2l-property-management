@@ -1,7 +1,7 @@
 // Building blocks shared by the form sections: labelled fields, buttons, image slots.
 import { h, nextId, str } from './dom.js';
 import { fileToImage, imageSrc, isImage } from './images.js';
-import { parseNum, numToCell } from '../lib/grading.js';
+import { parseNum } from '../lib/grading.js';
 import { toInches, toCm, fmt } from '../lib/units.js';
 import { aiOffReason } from './ai.js';
 
@@ -12,11 +12,17 @@ export function showLen(v, unit) {
   return n === null ? str(v) : fmt(toInches(n), 'in');
 }
 
-/** What the user typed in the pack's unit, as the centimetre text to store. Text that is not a number is kept. */
+/**
+ * What the user typed in the pack's unit, as the centimetre text to store. Text that is not a
+ * number is kept. Inches are stored to 4 decimals of a centimetre, so that what was typed to
+ * a thousandth of an inch (21.375) is shown again exactly as typed.
+ */
 export function readLen(text, unit) {
   if (unit !== 'in') return text;
   const n = parseNum(text);
-  return n === null ? text : numToCell(toCm(n));
+  if (n === null) return text;
+  const cm = Math.round(toCm(n) * 1e4) / 1e4;
+  return String(cm === 0 ? 0 : cm);
 }
 
 /**

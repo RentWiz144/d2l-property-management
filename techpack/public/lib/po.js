@@ -31,21 +31,38 @@ export function parseQty(v) {
 }
 
 /**
- * Read a price: a non-negative amount, or null.
- * Accepts 12.5, "12.50", "$12.50", "1,250.00", "1,250" (= 1250) and "9,99" (= 9.99: one comma
- * followed by exactly 1 or 2 digits, with no dot, is a decimal comma). Rejects negatives and text.
+ * Read a price: a non-negative amount with at most 4 decimals, or null.
+ * Accepts 12.5, "12.50", "12.345", "$12.50", "1,250.00", "1,250" (= 1250) and "9,99" (= 9.99:
+ * one comma followed by exactly 1 or 2 digits, with no dot, is a decimal comma). Rejects
+ * negatives, text and anything finer than 4 decimals ("12.34567").
  */
 export function parseMoney(v) {
   let n;
-  if (typeof v === 'number') n = v;
-  else if (typeof v === 'string') {
+  if (typeof v === 'number') {
+    n = v;
+    // A number that is not a whole count of ten-thousandths has more than 4 decimals.
+    if (Number.isFinite(n) && Math.abs(n * 1e4 - Math.round(n * 1e4)) > 1e-6 * Math.max(1, Math.abs(n))) return null;
+    n = Math.round(n * 1e4) / 1e4;
+  } else if (typeof v === 'string') {
     const s = v.trim().replace(/^[$€£¥]\s*/, '');
-    if (/^(\d+\.?\d*|\.\d+)$/.test(s)) n = Number(s);
-    else if (/^\d{1,3}([,  ]\d{3})+(\.\d+)?$/.test(s)) n = Number(s.replace(THOUSANDS, ''));
+    if (/^(\d+\.?\d{0,4}|\.\d{1,4})$/.test(s)) n = Number(s);
+    else if (/^\d{1,3}([,  ]\d{3})+(\.\d{1,4})?$/.test(s)) n = Number(s.replace(THOUSANDS, ''));
     else if (/^\d+,\d{1,2}$/.test(s)) n = Number(s.replace(',', '.'));
     else return null;
   } else return null;
   return Number.isFinite(n) && n >= 0 && n <= MAX_PRICE ? n + 0 : null;
+}
+
+/**
+ * A unit price as printed: thousands grouped, as many decimals as it needs, at least 2 and
+ * at most 4 (12.5 -> "12.50", 12.345 -> "12.345", 1250 -> "1,250.00"). "" for a non-number.
+ */
+export function fmtUnitPrice(n) {
+  if (typeof n !== 'number' || !Number.isFinite(n)) return '';
+  let s = Math.abs(n).toFixed(4);
+  for (let cut = 4; cut > 2 && s.endsWith('0'); cut--) s = s.slice(0, -1);
+  const [whole, rest] = s.split('.');
+  return `${n < 0 && Number(s) !== 0 ? '-' : ''}${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${rest}`;
 }
 
 /** Issued means frozen: the status alone, with no snapshot behind it, is still a draft. */
@@ -154,9 +171,13 @@ export function poTotals(po, pack) {
  * style, sizes, colourways, quantities and prices as they are now. Returns a new PO. An
  * already issued PO is returned as it is; it is never re-frozen against a later pack.
  *
- * Throws an Error with a message for the user when the order cannot be issued yet.
+ * Throws an Error with a message for the user when the order cannot be issued yet: no number,
+ * no colourway, an entry that cannot be read, no quantity, a colourway with quantities and no
+ * unit price, or a number another issued order already has. `others` is the list of orders
+ * to check the number against (the pack's own orders unless given); the comparison ignores
+ * case and surrounding spaces.
  */
-export function issuePO(po, pack) {
+export function issuePO(po, pack, others = pack?.pos) {
   if (isIssued(po)) return clone(po);
   if (isBlank(po?.number) || String(po.number).trim() === '') throw new Error('Give the purchase order a number first.');
   const view = resolve(po, pack);
@@ -164,6 +185,14 @@ export function issuePO(po, pack) {
   const totals = totalsOf(view);
   if (totals.invalid.length) throw new Error('Fix the highlighted quantities or prices first.');
   if (totals.units === 0) throw new Error('Enter at least one quantity first.');
+  for (const cw of view.colourways) {
+    if (totals.byColourway[cw.id].units > 0 && parseMoney(own(view.price, cw.id)) === null) {
+      throw new Error('Enter a unit price for every colourway that has quantities first.');
+    }
+  }
+  const number = String(po.number).trim().toLowerCase();
+  const taken = (Array.isArray(others) ? others : []).some((x) => isIssued(x) && x !== po && x.id !== po.id && text(x.number).trim().toLowerCase() === number);
+  if (taken) throw new Error('Another issued purchase order already uses this number.');
 
   // The frozen numbers are the ones that were read and counted, for exactly what is shown.
   const qty = {};
@@ -181,4 +210,60 @@ export function issuePO(po, pack) {
     packRevisionDate: pack?.revisionDate ?? null,
     snapshot: clone({ styleNumber: view.styleNumber, styleName: view.styleName, sizes: view.sizes, colourways: view.colourways, qty, price }),
   };
+}
+
+/** Deep copies of the issued orders of a pack (or of a stored record), in their order. */
+export function issuedOrders(pack) {
+  return (Array.isArray(pack?.pos) ? pack.pos : []).filter(isIssued).map(clone);
+}
+
+/**
+ * Quantities typed into draft orders that removing something would take away.
+ * what: {colourwayId} for one colourway, or {sizes: [...]} for sizes (matched without regard
+ * to case). Only what a draft shows now is counted: colourways the pack has, sizes in its
+ * size range. -> {units, orders: [the numbers of the drafts affected]}
+ */
+export function draftUnits(pack, what = {}) {
+  const sizes = packSizes(pack);
+  const going = Array.isArray(what.sizes) ? new Set(what.sizes.map((s) => String(s).toLowerCase())) : null;
+  const colourways = (Array.isArray(pack?.colourways) ? pack.colourways : []).filter(isObj)
+    .filter((cw) => what.colourwayId === undefined || cw.id === what.colourwayId);
+  let units = 0;
+  const orders = [];
+  for (const po of Array.isArray(pack?.pos) ? pack.pos : []) {
+    if (!isObj(po) || isIssued(po)) continue;
+    let mine = 0;
+    for (const cw of colourways) {
+      for (const size of sizes) {
+        if (going && !going.has(size.toLowerCase())) continue;
+        mine += parseQty(own(own(po.qty, cw.id), size)) ?? 0;
+      }
+    }
+    if (mine > 0) { units += mine; orders.push(text(po.number).trim() || 'no number'); }
+  }
+  return { units, orders };
+}
+
+/**
+ * Put the issued orders that are in storage back into a pack that is about to be stored.
+ * `stored` is the list of issued orders as storage has them. Each one replaces the order with
+ * the same id in the pack, exactly as stored, or is put back if the pack no longer has it; so
+ * a save can never change or drop an order that has been issued. Everything else in the pack
+ * is left alone. -> {pack, changed}: the same pack object when nothing had to change.
+ */
+export function mergeIssued(pack, stored) {
+  const keep = (Array.isArray(stored) ? stored : []).filter((po) => isIssued(po) && typeof po.id === 'string');
+  if (!keep.length || !isObj(pack)) return { pack, changed: false };
+  const pos = Array.isArray(pack.pos) ? pack.pos : [];
+  const byId = new Map(keep.map((po) => [po.id, po]));
+  const found = new Set();
+  const out = pos.map((po) => {
+    const kept = isObj(po) ? byId.get(po.id) : undefined;
+    if (!kept) return po;
+    found.add(po.id);
+    return JSON.stringify(po) === JSON.stringify(kept) ? po : clone(kept);
+  });
+  const missing = keep.filter((po) => !found.has(po.id)).map(clone);
+  const changed = missing.length > 0 || out.some((po, i) => po !== pos[i]);
+  return changed ? { pack: { ...pack, pos: [...missing, ...out] }, changed: true } : { pack, changed: false };
 }

@@ -16,6 +16,7 @@ const SLACK_MM = 3;
 const COLOURS_PER_PIECE = 8;
 const SWATCH_NOTE = 'Confirm every colour against a physical swatch before production.';
 const AI_FLAT_NOTE = 'AI drawing (estimate) — check against the garment.';
+const AI_MEASURE_NOTE = 'Some measurements were estimated by AI from a photo. Confirm with a pattern maker.';
 
 // Everything read from the pack goes through str(): a damaged stored pack can hold an
 // object where text belongs, and that must print as nothing rather than stop the page.
@@ -194,6 +195,8 @@ function pomSheets(pack) {
   const base = pickBaseSize(sizes, pack.baseSize);
   const unit = pack.unit === 'in' ? 'in' : 'cm';
   const own = (map, key) => (map && typeof map === 'object' && Object.hasOwn(map, key) ? map[key] : '');
+  // Numbers imported from the measurement finder are flagged on paper until the user confirms them.
+  const estimated = pack.aiMeasurements === true && pack.measurementsConfirmed !== true;
   return flowSheets(list(pack.rows), (chunk, _index, count) => sheet(pack, 'pom', 'Measurement points', [
     h('table', { class: 'doc-table pom-table' },
       h('thead', null, h('tr', null,
@@ -208,7 +211,8 @@ function pomSheets(pack) {
           h('td', { class: 'col-num' }, len(row.tol, unit)),
           sizes.map((s) => h('td', { class: `col-num${s === base ? ' is-base' : ''}` }, len(own(row.values, s), unit)))))
           : h('tr', null, h('td', { colspan: 3 + sizes.length }, 'No measurement rows.')))),
-    h('p', { class: 'doc-foot' }, `All measurements in ${unit === 'in' ? 'inches' : 'centimetres'}, garment laid flat.${sizes.length ? ` Base size ${base} (bold column).` : ''}`)],
+    h('p', { class: 'doc-foot' }, `All measurements in ${unit === 'in' ? 'inches' : 'centimetres'}, garment laid flat.${sizes.length ? ` Base size ${base} (bold column).` : ''}`),
+    estimated ? h('p', { class: 'doc-foot ai-footnote', dataset: { aiFootnote: 'true' } }, AI_MEASURE_NOTE) : null],
   { count }));
 }
 

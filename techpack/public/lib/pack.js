@@ -381,5 +381,7 @@ export function parsePack(text) {
   pack.labelImages = cleanLabelImages(src.labelImages);
   pack.artworks = cleanArtworks(src.artworks);
   pack.pos = cleanPOs(src.pos);
+  // Set by the measurement finder and its "Measurements confirmed" tick; absent in most packs.
+  for (const key of ['aiMeasurements', 'measurementsConfirmed']) if (key in src) pack[key] = src[key] === true;
   return pack;
 }

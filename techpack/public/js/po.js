@@ -2,7 +2,7 @@
 // A draft order reads its style, sizes and colourways from the pack; an issued order shows
 // only what was frozen when it was issued (see ../lib/po.js).
 import { h, fill, str } from './dom.js';
-import { newPO, poTotals, issuePO, poView, parseQty, parseMoney } from '../lib/po.js';
+import { newPO, poTotals, issuePO, poView, parseQty, parseMoney, fmtUnitPrice } from '../lib/po.js';
 import { field, button } from './form-kit.js';
 import { SECTIONS } from './form.js';
 import { SHEET_BUILDERS, sheet, hbTable, flowSheets, text } from './preview.js';
@@ -125,7 +125,7 @@ function posSection(app) {
     const said = [badQty.size && plural(badQty.size, 'quantity', 'quantities'), badPrice.size && plural(badPrice.size, 'price', 'prices')].filter(Boolean);
     invalidLine.hidden = !said.length;
     invalidLine.textContent = said.length
-      ? `${said.join(' and ')} ${badQty.size + badPrice.size === 1 ? 'needs' : 'need'} fixing (marked in red). A quantity is a whole number of units, such as 250 or 1,000. A price is an amount such as 12.50.`
+      ? `${said.join(' and ')} ${badQty.size + badPrice.size === 1 ? 'needs' : 'need'} fixing (marked in red). A quantity is a whole number of units, such as 250 or 1,000. A price is an amount such as 12.50, with at most 4 decimals.`
       : '';
     const option = document.querySelector(`#po-select option[value="${CSS.escape(now.id)}"]`);
     if (option) option.textContent = `${text(now.number) || 'No number'} · ${isIssued(now) ? 'Issued' : 'Draft'}`;
@@ -169,7 +169,8 @@ function posSection(app) {
     };
     const price = h('input', {
       class: 'input', type: 'text', inputmode: 'decimal', autocomplete: 'off', testid: `po-price-${i}`, id: `po-price-${i}`, ...lock,
-      value: str(own(view.price, cw.id)),
+      // A draft shows the price as typed; an issued order shows it as it prints (12.5 -> 12.50, 12.345 -> 12.345).
+      value: issued ? (fmtUnitPrice(parseMoney(own(view.price, cw.id))) || str(own(view.price, cw.id))) : str(own(view.price, cw.id)),
       onInput: (e) => {
         const v = e.target.value;
         edit((x) => {
@@ -277,7 +278,30 @@ function posSection(app) {
 
 // ---- printed sheet -------------------------------------------------------------------------
 
-/** One purchase order sheet for the selected order, continued over further sheets when there are many colourways. */
+// A note line longer than this is cut at a space, so that one endless paragraph can still run over sheets.
+const NOTE_PIECE = 600;
+
+/** The notes as pieces that can each go on a sheet: one per line (blank lines kept), long lines cut at spaces. */
+function notePieces(notes) {
+  const out = [];
+  for (const line of str(notes).replace(/\s+$/, '').split(/\r?\n/)) {
+    let rest = line.replace(/\s+$/, '');
+    while (rest.length > NOTE_PIECE) {
+      const at = rest.lastIndexOf(' ', NOTE_PIECE);
+      const cut = at > NOTE_PIECE / 2 ? at : NOTE_PIECE;
+      out.push(rest.slice(0, cut));
+      rest = rest.slice(cut).replace(/^ /, '');
+    }
+    out.push(rest);
+  }
+  return out.length === 1 && out[0] === '' ? [] : out;
+}
+
+/**
+ * The purchase order sheets for the selected order. A long order runs over further sheets:
+ * the colourway rows first (the totals row always sits under the last of them), then the notes
+ * line by line, and the signatures on the last sheet.
+ */
 function poSheets(pack) {
   const po = selectedPO(pack);
   if (!po) return [];
@@ -303,7 +327,7 @@ function poSheets(pack) {
   const priceText = (cw) => {
     const typed = own(view.price, cw.id);
     const n = parseMoney(typed);
-    return n === null ? text(typed) : money(n, '');
+    return n === null ? text(typed) : fmtUnitPrice(n);
   };
   const party = (label, value) => h('div', { class: 'po-party' }, h('h2', { class: 'doc-h' }, label), h('p', { class: 'po-pre' }, text(value) || ' '));
   const term = (label, value) => [h('dt', null, label), h('dd', null, text(value) || ' ')];
@@ -311,10 +335,18 @@ function poSheets(pack) {
     h('p', { class: 'po-sign-line' }, h('span', null, `${who} signature`)),
     h('p', { class: 'po-sign-line po-sign-date' }, h('span', null, 'Date')));
 
-  const items = [...view.colourways.map((cw, i) => ({ cw, i })), { tail: true }];
+  // What flows over the sheets, in order. The last colourway row carries the totals with it.
+  const last = view.colourways.length - 1;
+  const items = [
+    ...(view.colourways.length ? view.colourways.map((cw, i) => ({ cw, i, tail: i === last })) : [{ tail: true }]),
+    ...notePieces(po.notes).map((note, n) => ({ note, n })),
+    { sign: true },
+  ];
   return flowSheets(items, (chunk, index, count) => {
     const rows = chunk.filter((x) => x.cw);
     const tail = chunk.some((x) => x.tail);
+    const notes = chunk.filter((x) => x.note !== undefined);
+    const signed = chunk.some((x) => x.sign);
     return sheet(pack, 'po', 'Purchase order', [
       index === 0 ? [
         h('div', { class: 'po-head' },
@@ -326,7 +358,7 @@ function poSheets(pack) {
           term('Style', style), term('Tech pack', rev), term('PO date', po.date), term('Delivery date', po.deliveryDate),
           term('Ship method', po.shipMethod), term('Incoterm', po.incoterm), term('Payment terms', po.paymentTerms), term('Currency', code || 'Not set')),
       ] : h('p', { class: 'po-cont' }, `Purchase order ${text(po.number)} (continued)`),
-      h('table', { class: 'doc-table po-table' },
+      rows.length || tail ? h('table', { class: 'doc-table po-table' },
         h('thead', null, h('tr', null,
           h('th', { class: 'col-name' }, 'Colourway'),
           view.sizes.map((s) => h('th', { class: 'col-num' }, s)),
@@ -346,12 +378,12 @@ function poSheets(pack) {
             view.sizes.map((s) => h('td', { class: 'col-num' }, String(totals.bySize[s] ?? 0))),
             h('td', { class: 'col-num' }, String(totals.units)),
             h('td', { class: 'col-num col-money' }, ''),
-            h('td', { class: 'col-num col-money' }, money(totals.amount, code))) : null)),
-      tail ? [
-        totals.invalid.length ? h('p', { class: 'doc-warning' }, `${plural(totals.invalid.length, 'entry', 'entries')} on this draft could not be read as a number and ${totals.invalid.length === 1 ? 'is' : 'are'} not in the totals.`) : null,
-        text(po.notes) ? h('div', { class: 'po-notes' }, h('h2', { class: 'doc-h' }, 'Notes'), h('p', { class: 'po-pre' }, text(po.notes))) : null,
-        h('div', { class: 'po-sign' }, sign('Buyer'), sign('Manufacturer')),
-      ] : null,
+            h('td', { class: 'col-num col-money' }, money(totals.amount, code))) : null)) : null,
+      tail && totals.invalid.length ? h('p', { class: 'doc-warning' }, `${plural(totals.invalid.length, 'entry', 'entries')} on this draft could not be read as a number and ${totals.invalid.length === 1 ? 'is' : 'are'} not in the totals.`) : null,
+      notes.length ? h('div', { class: 'po-notes' },
+        h('h2', { class: 'doc-h' }, notes[0].n === 0 ? 'Notes' : 'Notes (continued)'),
+        notes.map((x) => h('p', { class: 'po-pre po-note' }, x.note || '\u00a0'))) : null,
+      signed ? h('div', { class: 'po-sign' }, sign('Buyer'), sign('Manufacturer')) : null,
     ], { count, block });
   });
 }

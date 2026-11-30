@@ -135,6 +135,7 @@ body[data-paper="Letter"] { --page-w: 279.4mm; --page-h: 215.9mm; }
 .po-table .col-money { text-align: right; white-space: nowrap; }
 .po-table tr.is-total td { font-weight: 700; border-top-width: 0.5mm; }
 .po-cont { font-weight: 700; }
+.po-notes .po-note { margin: 0; overflow-wrap: anywhere; }
 .po-sign { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12mm; margin-top: 2mm; }
 .po-sign-box { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 6mm; }
 .po-sign-line { height: 11mm; border-bottom: 0.3mm solid #000; position: relative; }

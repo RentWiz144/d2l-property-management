@@ -3,12 +3,14 @@
 // changes (a row added, the size range edited, another pack opened).
 import { h, fill, str } from './dom.js';
 import { GARMENT_TYPES, parseSizes, packSizes, pickBaseSize, resizeRows, starterRows, uid } from '../lib/pack.js';
+import { draftUnits } from '../lib/po.js';
+import { remapMarkers } from '../lib/markers.js';
 import { field, selectField, button, imageSlot, slot, aiButton } from './form-kit.js';
 import { measurementsSection } from './form-measure.js';
 import { coloursSection, artworksSection, imageTiles } from './form-lists.js';
 import { isImage, cropImage } from './images.js';
-import { lineEditor, markerEditor, linesFor, defaultLines, syncLines, nextMarkerNumber, removeMarker, addProposedPoints, appendAiLines } from './overlay.js';
-import { getConfig, requestFlat, analyze, autoPoints, aiHome, aiReady, confirmSend, confirmFlatCost, runAi, setAiStatus } from './ai.js';
+import { lineEditor, markerEditor, linesFor, defaultLines, syncLines, nextMarkerNumber, removeMarker, addProposedPoints, appendAiLines, constructionPoints } from './overlay.js';
+import { getConfig, requestFlat, analyze, autoPoints, aiHome, aiReady, confirmSend, confirmPaid, confirmFlatCost, runAi, setAiStatus } from './ai.js';
 
 const NOT_SET = 'not set';
 const SIDE_NAME = { front: 'Front', back: 'Back' };
@@ -39,7 +41,8 @@ function respell(map, spelling) {
 /**
  * The size range field was left (or Enter pressed): make the table match it. Sizes are matched
  * without regard to case, so respelling one keeps its column. If a size that holds a
- * measurement would go, the page asks first; "no" puts the size range back as it was.
+ * measurement, or a quantity in a draft purchase order, would go, the page asks first; "no"
+ * puts the size range back as it was.
  * Returns the size range text now in force.
  */
 function commitSizeRange(app, typed, previous) {
@@ -53,9 +56,18 @@ function commitSizeRange(app, typed, previous) {
       if (str(v).trim() !== '' && !spelling.has(lower(size)) && !going.includes(size)) going.push(size);
     }
   }
+  const measured = going.length > 0;
+  // Sizes that hold quantities in a draft purchase order (as the order showed them until now).
+  const before = { ...app.pack, header: { ...app.pack.header, sizeRange: previous } };
+  const leaving = parseSizes(previous).filter((s) => !spelling.has(lower(s)));
+  const ordered = leaving.filter((s) => draftUnits(before, { sizes: [s] }).units > 0);
+  const drafts = draftUnits(before, { sizes: ordered });
+  for (const s of ordered) if (!going.some((g) => lower(g) === lower(s))) going.push(s);
   const place = (s) => { const i = order.indexOf(lower(s)); return i < 0 ? order.length : i; };
   going.sort((a, b) => place(a) - place(b));
-  if (going.length && !window.confirm(`Removing sizes ${going.join(', ')} will delete their measurements. Continue?`)) {
+  const units = `${drafts.units} unit${drafts.units === 1 ? '' : 's'} entered in draft purchase order${drafts.orders.length === 1 ? '' : 's'} ${drafts.orders.join(', ')}`;
+  const loss = [measured && 'their measurements', drafts.units > 0 && units].filter(Boolean).join(' and ');
+  if (going.length && !window.confirm(`Removing sizes ${going.join(', ')} will delete ${loss}. Continue?`)) {
     app.update((p) => { p.header.sizeRange = previous; }, { sections: ['header', 'measurements'] });
     return previous;
   }
@@ -67,7 +79,11 @@ function commitSizeRange(app, typed, previous) {
     // Draft purchase orders keep their quantities under the respelled size too.
     for (const po of Array.isArray(p.pos) ? p.pos : []) {
       if (po && po.status !== 'issued' && po.qty && typeof po.qty === 'object') {
-        for (const id of Object.keys(po.qty)) po.qty[id] = respell(po.qty[id], spelling);
+        for (const id of Object.keys(po.qty)) {
+          po.qty[id] = respell(po.qty[id], spelling);
+          // Quantities of the sizes that were just removed (after asking) go with them.
+          if (po.qty[id] && typeof po.qty[id] === 'object') for (const s of ordered) delete po.qty[id][s];
+        }
       }
     }
   }, { sections: ['measurements'] });
@@ -146,12 +162,14 @@ async function generateFlat(app, side) {
   const unsubscribe = app.subscribe((now) => {
     if (now.id !== pack.id || now.photos?.[side]?.dataUrl !== photo.dataUrl) stop.abort();
   });
-  await runAi('flats', `Drawing the ${side} flat from the photo. This usually takes under a minute; keep this pack open.`, async () => {
+  await runAi('flats', `Drawing the ${side} flat from the photo. This usually takes under a minute; keep this pack open.`, async (cancel) => {
+    cancel.addEventListener('abort', () => stop.abort(), { once: true });
     const image = { ...(await requestFlat(photo, side, pack.garmentType, null, { signal: stop.signal })), ai: true };
     if (stop.signal.aborted) throw new DOMException('Stopped.', 'AbortError');
     app.update((p) => { p.flats[side] = image; syncLines(p); }, { sections: ['flats'] });
     return `${SIDE_NAME[side]} flat added. It is an AI drawing (estimate): check every seam and pocket against the garment before sending.`;
-  }, `Stopped waiting for the ${side} flat: the pack or its ${side} photo changed. Credits for a drawing already started may still be used.`);
+  }, `Stopped waiting for the ${side} flat: the pack or its ${side} photo changed. Credits for a drawing already started may still be used.`,
+  `Cancelled: the page stopped waiting for the ${side} flat. Credits for a drawing already started may still be used.`);
   unsubscribe();
 }
 
@@ -221,9 +239,9 @@ async function autoDetails(app) {
   const pack = app.pack;
   const photo = pack.photos?.front;
   if (!isImage(photo)) { setAiStatus('Add a front photo in Garment photos first.', 'error', 'materials'); return; }
-  if (!aiReady('materials') || !confirmSend()) return;
-  await runAi('materials', 'Looking at the front photo…', async () => {
-    const found = await analyze(photo, pack.garmentType);
+  if (!aiReady('materials') || !confirmPaid()) return;
+  await runAi('materials', 'Looking at the front photo…', async (signal) => {
+    const found = await analyze(photo, pack.garmentType, { signal });
     // The close-ups are cut out of the real photo at the places the AI named. Nothing is drawn.
     const tiles = [];
     for (const d of found.details) {
@@ -259,7 +277,7 @@ function materialsSection(app) {
     textArea(app, 'materialsText', 'materials', 'Materials', 'One line per material. Start a line with > to print it as a note.'),
     slot('auto-details',
       h('div', { class: 'toolbar' }, aiButton('Auto-detect details', { testid: 'auto-details', onClick: () => autoDetails(app) })),
-      h('p', { class: 'hint' }, 'Sends the front photo to the AI, which suggests the garment type, materials, construction points and where the details are. Everything it adds is an estimate. Close-ups are cut from your own photo, never drawn by the AI.')),
+      h('p', { class: 'hint' }, 'Uses a small amount of paid AI credits and asks first each time. Sends the front photo to the AI, which suggests the garment type, materials, construction points and where the details are. Everything it adds is an estimate. Close-ups are cut from your own photo, never drawn by the AI.')),
     aiHome('materials'),
     h('h3', { class: 'sub' }, 'Detail close-ups'),
     imageTiles(app, { key: 'details', prefix: 'detail', addTestid: 'add-detail', addLabel: 'Add detail image', section: 'materials', labelText: 'Detail label' }),
@@ -274,9 +292,9 @@ async function proposePoints(app) {
   const side = view.markers;
   const photo = pack.photos?.[side];
   if (!isImage(photo)) { setAiStatus(`Add a ${side} photo in Garment photos first.`, 'error', 'construction'); return; }
-  if (!aiReady('construction') || !confirmSend()) return;
-  await runAi('construction', `Looking for construction points on the ${side} photo…`, async () => {
-    const { points } = await autoPoints(photo, side, pack.garmentType);
+  if (!aiReady('construction') || !confirmPaid()) return;
+  await runAi('construction', `Looking for construction points on the ${side} photo…`, async (signal) => {
+    const { points } = await autoPoints(photo, side, pack.garmentType, { signal });
     if (app.pack.id !== pack.id || app.pack.photos?.[side]?.dataUrl !== photo.dataUrl) throw new DOMException('Stopped.', 'AbortError');
     if (!points.length) throw new Error('The AI could not see any construction points in this photo. Nothing was changed.');
     let added = 0;
@@ -309,9 +327,37 @@ function markersPart(app) {
   ];
 }
 
+const MARKERS_CHECK = 'The construction list changed. Check that each marker still matches its line.';
+
+/**
+ * The construction text was typed into. Markers stay with their own line: a marker whose line
+ * was deleted goes with it, and the ones after an inserted or deleted line take their line's
+ * new number. An edit that cannot be followed leaves the markers alone and says so.
+ */
+function editConstruction(app, typed) {
+  let lost = false;
+  let moved = false;
+  app.update((p) => {
+    const mapped = remapMarkers(p.markers, constructionPoints(p.constructionText), constructionPoints(typed));
+    p.constructionText = typed;
+    const placed = ['front', 'back'].some((side) => Array.isArray(p.markers?.[side]) && p.markers[side].length > 0);
+    lost = !mapped.ok && placed;
+    moved = mapped.changed;
+    if (mapped.changed) p.markers = mapped.markers;
+  });
+  // Only the marker editor is redrawn, and only when a marker changed: the text box keeps its cursor.
+  const editor = document.querySelector('[data-slot="markers-editor"]');
+  if (moved && editor) fill(editor, markersPart(app));
+  if (lost) app.notify(MARKERS_CHECK, 'info');
+}
+
 function constructionSection(app) {
   return [
-    textArea(app, 'constructionText', 'construction', 'Construction points', 'One point per line. They are numbered in print.'),
+    field('Construction points', {
+      testid: 'construction', multiline: true, rows: 6, value: app.pack.constructionText ?? '',
+      hint: 'One point per line. They are numbered in print. A marker on the photo stays with its line when lines are added or deleted.',
+      onInput: (v) => editConstruction(app, v),
+    }),
     slot('markers-editor', markersPart(app)),
     aiHome('construction'),
   ];

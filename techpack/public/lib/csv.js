@@ -17,7 +17,7 @@ function field(v) {
 /**
  * Starts with a UTF-8 byte-order mark, then the header: POM,Measurement (cm),Tol +/-,<sizes...>
  * Numeric cells (measurements and tolerances) are written with the same decimals the sheet
- * shows: 1 decimal in cm, 2 decimals in inches. Text such as "n/a" or a tolerance of "1/2"
+ * shows (see fmt): 1 or 2 decimals in cm, 2 or 3 decimals in inches. Text such as "n/a" or a tolerance of "1/2"
  * is written as typed; empty cells stay empty.
  */
 export function measurementsCsv(pack) {

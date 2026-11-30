@@ -41,19 +41,23 @@ Your work saves itself as you type. It is still there after a reload.
 5. Leave **Background graphics** switched off.
 6. To get a PDF, choose **Save as PDF** as the printer.
 
-Long sections continue on extra pages by themselves. Every page carries the header block at the top and bottom.
+Long sections continue on extra pages by themselves. Every page except the cover carries the header block at the top and bottom.
 
 ## Purchase orders
 
 1. Add at least one colourway in **Colours**.
 2. In **Purchase orders**, press **New purchase order**.
-3. Type a quantity for each colourway and size, and a unit price per colourway.
+3. Type a quantity for each colourway and size, and a unit price per colourway. A price can have up to 4 decimals, for example `12.345`.
 4. Pick the currency. Amounts print with the currency code, for example `USD 375.00`.
-5. Press **Issue purchase order** when it is agreed.
+5. Press **Issue purchase order** when it is agreed. Every colourway with quantities needs a unit price, and the PO number must not be one an issued order already uses.
 
 An issued order is frozen. It keeps the style, sizes, colours, quantities and prices it had on that day.
 If you edit the pack afterwards, the pack moves to the next revision and the issued order does not change.
-To reorder or correct an order, press **Duplicate as new draft**. Drafts can be deleted. Issued orders cannot.
+To reorder or correct an order, press **Duplicate as new draft**. Drafts can be deleted.
+An issued order cannot be edited or deleted on its own. **Reset** and **Delete** (the whole pack) do remove its issued orders. Both warn you first and say how many.
+Importing a file over a pack that is already here keeps that pack's issued orders as they are.
+
+Long notes continue on extra pages. The totals stay with the table and the signature lines are on the last page.
 
 The app never sends anything to a manufacturer. You send the PDF yourself.
 
@@ -68,6 +72,13 @@ Packs live in the browser you made them in. Another browser or computer will not
 **Export measurements CSV** saves the measurement table for a spreadsheet.
 
 If you have the page open in two tabs, a change saved in one shows in the other.
+If both tabs changed the same pack, the second one to save stops and asks: **Load the other tab's version** or **Keep mine and overwrite**.
+Either way, an order issued in the other tab stays issued, exactly as it was.
+
+If a save fails (for example the browser's storage is full), the page says so and keeps trying. Use **Export pack** in the meantime.
+
+A saved pack that cannot be opened is set aside so the others still open. The notice that tells you has a **Download** button.
+It saves everything that was set aside as one `.json` file, so the data is not lost. Download it when you see the notice: the notice is shown once.
 
 ## AI features (optional)
 
@@ -94,9 +105,10 @@ The one `KIE_API_KEY` is used for both.
 
 ### What AI costs and sends
 
-- Each flat uses paid credits on your kie.ai account. The page tells you the estimate and asks before each one.
+- Every AI action uses paid credits on your kie.ai account, and the page asks before each one, every time.
+- For a flat, the page also tells you the estimated cost.
 - Photos you use with AI are sent to kie.ai. They are stored temporarily on kie.ai's hosting so its models can read them.
-- The page asks once per session before the first photo is sent.
+- While an AI request is running there is a **Cancel** button. A request that gets no answer stops by itself after about a minute and a half.
 - Think before sending photos of people. That is your decision.
 
 ### A passcode
@@ -113,9 +125,14 @@ Treat these as a first draft and check each one before it goes to a factory:
 
 - **AI flats.** A drawing can add or miss a seam or pocket. Printed AI flats are marked "AI drawing (estimate)".
 - **AI materials, construction points and details.** They are added under a line that says they are AI estimates.
-- **Measurement finder numbers.** They are worked out from a photo. Confirm them with a pattern maker.
+- **Measurement finder numbers.** They are worked out from a photo. Confirm them with a pattern maker. Until you tick **Measurements confirmed** in Measurements, the printed measurement page says that some numbers were estimated by AI.
 - **Grade steps.** The starter steps are starting points. Your pattern maker's grade rule replaces them.
 - **Colour codes.** They are approximate matches of screen colour against ChoZen's own short list. No licensed colour library is included. Confirm every colour against a physical swatch before production.
+
+## Not yet proven
+
+- The AI features have only been tested against a stand-in service. They have not yet been run against kie.ai itself.
+- Only Chrome has been tested. Edge and Safari should work but have not been checked.
 
 ## Putting it online (owner's decision)
 

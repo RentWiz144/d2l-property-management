@@ -1,7 +1,8 @@
 // ChoZen Tech Pack Studio: page start-up, the shared `app` object and the top bar.
 import { newPack, bumpRevision, serializePack, parsePack, uid } from '../lib/pack.js';
 import { measurementsCsv } from '../lib/csv.js';
-import { loadState, loadPack, savePacks, deletePack, setCurrent, setAside, writeNow, storageMode } from './store.js';
+import { mergeIssued, issuedOrders } from '../lib/po.js';
+import { loadState, loadPack, loadAside, savePacks, deletePack, setCurrent, setAside, writeNow, storageMode, seen } from './store.js';
 import { initForm } from './form.js';
 import { renderPreview, fitPreview } from './preview.js';
 import './po.js'; // adds the purchase orders section, its sheet and the print selector
@@ -31,13 +32,24 @@ function issuedAgainstCurrent(pack) {
 }
 
 // ---- saving ----------------------------------------------------------------------------
+// A pack counts as unsaved from the moment it is changed until storage has confirmed a write
+// of that very version. A write that fails is tried again; a write that storage refuses
+// because another tab has stored the pack since (see store.js) waits for the user to choose.
 
-const dirty = new Map();   // packs changed since they were last handed to storage
+const unsaved = new Map();    // pack id -> the newest version not yet confirmed stored
+const inflight = new Map();   // pack id -> the version handed to storage and not yet answered
+const conflicts = new Set();  // pack ids whose write was refused: another tab's save is newer
+const suspects = new Set();   // pack ids another tab saved while they had unsaved edits here
+const replacing = new Set();  // pack ids reset here: their issued orders in storage go too
 let saveTimer = null;
-let writing = 0;           // writes handed to storage and not yet confirmed
+let retryTimer = null;
+let retryStep = 0;
+let failing = false;          // the last write failed and has not been made good yet
+let writing = 0;              // writes handed to storage and not yet confirmed
 let saving = Promise.resolve();
+const RETRY_MS = [2000, 5000, 15000, 30000]; // then every 30 s
 
-const NOT_SAVED = 'Your latest changes could not be saved: this browser\'s storage is full or switched off. Use Export pack to keep your work.';
+const NOT_SAVED = 'Your latest changes could not be saved: this browser\'s storage is full or switched off. The page keeps trying. Use Export pack to keep your work.';
 const NO_STORAGE = 'This browser is not keeping your work (its storage is blocked, as it is in some private windows). Use Export pack before you close the page.';
 const CHANGED_ELSEWHERE = 'This pack was changed in another tab. Reload to see it.';
 let shownNotice = '';
@@ -49,6 +61,16 @@ function setSaveStatus(text, bad = false) {
   el.classList.toggle('is-bad', bad);
 }
 
+function showStatus() {
+  const waiting = [...unsaved.keys()].some((id) => !conflicts.has(id));
+  if (storageMode() === 'memory') setSaveStatus('Not saved: this browser is blocking storage. Use Export pack to keep your work.', true);
+  else if (failing && waiting) setSaveStatus('Not saved. Trying again. Use Export pack to keep your work.', true);
+  else if (waiting || writing) setSaveStatus('Saving…');
+  else if (conflicts.size) setSaveStatus('Not saved: changed in another tab.', true);
+  else setSaveStatus('Saved');
+  if (!(failing && waiting) && shownNotice === NOT_SAVED) app.notify('');
+}
+
 // Other tabs of this page in the same browser are told about every save and delete.
 const channel = (() => { try { return new BroadcastChannel('chozen-techpack'); } catch { return null; } })();
 function announce(type, id) {
@@ -56,55 +78,157 @@ function announce(type, id) {
 }
 
 function scheduleSave(pack) {
-  dirty.set(pack.id, pack);
-  setSaveStatus('Saving…');
+  unsaved.set(pack.id, pack);
+  showStatus();
+  showStale();
   clearTimeout(saveTimer);
   saveTimer = setTimeout(flush, SAVE_DELAY_MS);
 }
 
-function wrote(batch, ok) {
-  writing -= 1;
-  if (ok) for (const pack of batch) announce('save', pack.id);
-  if (!ok) {
-    setSaveStatus('Not saved. Use Export pack to keep your work.', true);
-    app.notify(NOT_SAVED);
-  } else if (!dirty.size && !writing) {
-    if (storageMode() === 'memory') setSaveStatus('Not saved: this browser is blocking storage. Use Export pack to keep your work.', true);
-    else setSaveStatus('Saved');
-    if (shownNotice === NOT_SAVED) app.notify('');
-  }
+/** Put the orders that are issued in storage back into the pack on this page, if it differs. */
+function adoptIssued(id, issued) {
+  const cur = app.packs.find((p) => p.id === id);
+  if (!cur) return;
+  const { pack, changed } = mergeIssued(cur, issued);
+  if (!changed) return;
+  app.packs[app.packs.indexOf(cur)] = pack;
+  const mine = app.pack === cur;
+  if (mine) app.pack = pack;
+  if (unsaved.get(id) === cur) { unsaved.set(id, pack); clearTimeout(saveTimer); saveTimer = setTimeout(flush, SAVE_DELAY_MS); }
+  emit({ sections: mine ? ['pos'] : [] });
 }
+
+/** Storage has answered a write (results is null when the write itself failed). */
+function settled(entries, results) {
+  writing -= 1;
+  for (const { pack } of entries) if (inflight.get(pack.id) === pack) inflight.delete(pack.id);
+  if (!results) {
+    failing = true;
+    showStatus();
+    if ([...unsaved.keys()].some((id) => !conflicts.has(id))) {
+      app.notify(NOT_SAVED);
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(flush, RETRY_MS[Math.min(retryStep, RETRY_MS.length - 1)]);
+      retryStep += 1;
+    }
+    return;
+  }
+  failing = false;
+  retryStep = 0;
+  clearTimeout(retryTimer);
+  for (const entry of entries) {
+    const { id } = entry.pack;
+    const r = results.find((x) => x && x.id === id);
+    if (r?.status === 'saved') {
+      if (unsaved.get(id) === entry.pack) unsaved.delete(id);
+      suspects.delete(id);
+      if (entry.replace) replacing.delete(id);
+      announce('save', id);
+      if (r.merged) adoptIssued(id, r.issued);
+    } else if (r?.status === 'conflict') {
+      conflicts.add(id);
+      replacing.delete(id); // whatever is chosen next, the other tab's issued orders stay
+    }
+  }
+  showStatus();
+  showStale();
+}
+
+function write(entries) {
+  for (const { pack } of entries) inflight.set(pack.id, pack);
+  writing += 1;
+  // The write is started here and now, not queued behind earlier ones: storage keeps writes
+  // in the order they were started, so an older copy can never land on top of a newer one.
+  const done = savePacks(entries).then((results) => settled(entries, results), () => settled(entries, null));
+  saving = Promise.all([saving, done]).then(() => {});
+  showStatus();
+  return saving;
+}
+
+const entryFor = (pack) => ({ pack, replace: replacing.has(pack.id) });
 
 /** Hand everything changed so far to storage. Resolves when storage has confirmed it (or failed). */
 function flush() {
   clearTimeout(saveTimer);
-  const batch = [...dirty.values()];
-  dirty.clear();
+  const batch = [...unsaved.values()].filter((p) => !conflicts.has(p.id) && inflight.get(p.id) !== p);
   if (!batch.length) return saving;
-  writing += 1;
-  // The write is started here and now, not queued behind earlier ones: storage keeps writes
-  // in the order they were started, so an older copy can never land on top of a newer one.
-  const write = savePacks(batch).then(() => wrote(batch, true), () => wrote(batch, false));
-  saving = Promise.all([saving, write]).then(() => {});
-  return saving;
+  return write(batch.map(entryFor));
 }
 
 /** The page is closing or being hidden: write without waiting for anything. */
 function persistNow() {
   if (!app.pack) return;
   clearTimeout(saveTimer);
-  const batch = [...dirty.values()];
+  // Nothing can be read back while the page closes, so a pack another tab may have stored
+  // since is left to the checked write below rather than written over blind.
+  const entries = [...unsaved.values()].filter((p) => !conflicts.has(p.id) && !suspects.has(p.id)).map(entryFor);
+  for (const { pack } of entries) inflight.set(pack.id, pack);
   writing += 1;
-  if (writeNow(batch, app.pack.id, (ok) => wrote(batch, ok))) dirty.clear();
-  else { writing -= 1; flush(); }
+  if (!writeNow(entries, app.pack.id, (ok, results) => settled(entries, ok ? results : null))) {
+    writing -= 1;
+    for (const { pack } of entries) if (inflight.get(pack.id) === pack) inflight.delete(pack.id);
+  }
+  flush();
 }
 
-const hasUnsaved = (id) => dirty.has(id) || writing > 0;
+const hasUnsaved = (id) => unsaved.has(id);
 
 // Stored records are opened one at a time through the file parser, which repairs what it can.
 function openStored(raw) {
   if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !raw.id) throw new Error('not a pack');
   return parsePack(serializePack(raw));
+}
+
+// ---- a pack another tab stored while it had unsaved edits here ----------------------------
+
+function showStale() {
+  const box = $('stale-notice');
+  if (!box) return;
+  const id = [...conflicts][0];
+  const pack = id && (unsaved.get(id) || app.packs.find((p) => p.id === id));
+  if (!pack) { box.hidden = true; fill(box); return; }
+  if (box.dataset.pack === id && !box.hidden) return; // already asking about this pack: leave the focus alone
+  box.dataset.pack = id;
+  fill(box,
+    h('p', { class: 'notice-text' }, `"${packLabel(pack)}" was saved in another tab after it was opened here, so your latest changes are not saved yet. They are still on this page. Choose which version to keep.`),
+    h('button', { type: 'button', class: 'btn', testid: 'stale-load', title: 'Drop the changes made in this tab and show the pack as the other tab saved it', onClick: () => loadOther(id) }, 'Load the other tab\'s version'),
+    h('button', { type: 'button', class: 'btn', testid: 'stale-keep', title: 'Save this tab\'s version over the other one. Issued purchase orders are kept either way.', onClick: () => keepMine(id) }, 'Keep mine and overwrite'));
+  box.hidden = false;
+  if (shownNotice === CHANGED_ELSEWHERE) app.notify('');
+}
+
+/** Take the pack as another tab stored it (or drop it, if that tab deleted it). */
+function takeStored(id, raw) {
+  let pack;
+  try { pack = openStored(raw); } catch { return false; }
+  seen(raw);
+  const mine = id === app.pack.id;
+  const i = app.packs.findIndex((p) => p.id === id);
+  if (i >= 0) app.packs[i] = pack; else app.packs.push(pack);
+  if (mine) app.pack = pack;
+  emit({ sections: mine ? 'all' : [] });
+  return true;
+}
+
+async function loadOther(id) {
+  let raw = null;
+  try { raw = await loadPack(id); } catch { app.notify('The other tab\'s version could not be read. Your changes are still on this page.'); return; }
+  if (!raw) { keepMine(id); return; } // nothing stored any more: this tab's copy is the only one
+  if (!takeStored(id, raw)) { app.notify('The other tab\'s version could not be opened. Your changes are still on this page.'); return; }
+  for (const set of [conflicts, suspects, replacing]) set.delete(id);
+  unsaved.delete(id);
+  showStatus();
+  showStale();
+}
+
+function keepMine(id) {
+  conflicts.delete(id);
+  suspects.delete(id);
+  const pack = unsaved.get(id);
+  // Forced past the "newer save" check only; issued orders in storage are still kept as stored.
+  if (pack) write([{ pack, force: true }]);
+  showStatus();
+  showStale();
 }
 
 /** Another tab saved or deleted a pack. */
@@ -123,16 +247,18 @@ async function onRemote(msg) {
     return;
   }
   if (msg.type !== 'save') return;
-  const blocked = () => (id === app.pack.id ? hasUnsaved(id) : dirty.has(id));
-  if (blocked()) { if (id === app.pack.id) app.notify(CHANGED_ELSEWHERE, 'info'); return; }
-  let pack;
-  try { pack = openStored(await loadPack(id)); } catch { return; }
-  if (blocked()) { if (id === app.pack.id) app.notify(CHANGED_ELSEWHERE, 'info'); return; }
-  const mine = id === app.pack.id;
-  const i = app.packs.findIndex((p) => p.id === id);
-  if (i >= 0) app.packs[i] = pack; else app.packs.push(pack);
-  if (mine) app.pack = pack;
-  emit({ sections: mine ? 'all' : [] });
+  // A pack with unsaved (or failed-to-save) edits here is never replaced by another tab's.
+  const blocked = () => {
+    if (!hasUnsaved(id)) return false;
+    suspects.add(id);
+    if (id === app.pack.id && !conflicts.has(id)) app.notify(CHANGED_ELSEWHERE, 'info');
+    return true;
+  };
+  if (blocked()) return;
+  let raw;
+  try { raw = await loadPack(id); } catch { return; }
+  if (!raw || blocked()) return;
+  takeStored(id, raw);
 }
 
 // ---- the app object --------------------------------------------------------------------
@@ -160,8 +286,10 @@ export const app = {
    *   purchase order has been issued against the current one. Pass false for view settings
    *   (unit, paper) and for edits to the purchase orders themselves.
    * - sections: form sections to rebuild ('all' or a list of ids); plain typing needs none.
+   * - dropIssued: the pack is being reset, so the issued orders it has in storage go too.
+   *   Every other save keeps them exactly as stored.
    */
-  update(mutator, { bump = true, sections = [] } = {}) {
+  update(mutator, { bump = true, sections = [], dropIssued = false } = {}) {
     let next = clone(app.pack);
     const returned = mutator(next);
     // Only a whole pack counts as a replacement: `(p) => p.rows = [...]` returns an array by accident.
@@ -169,6 +297,7 @@ export const app = {
     next.id = app.pack.id;
     if (bump && issuedAgainstCurrent(next)) next = bumpRevision(next);
     setPack(next);
+    if (dropIssued) replacing.add(next.id);
     scheduleSave(next);
     emit({ sections });
   },
@@ -179,8 +308,11 @@ export const app = {
     return () => listeners.delete(fn);
   },
 
-  /** Show a message under the top bar ('' clears it). kind: "error" | "info". */
-  notify(message, kind = 'error') {
+  /**
+   * Show a message under the top bar ('' clears it). kind: "error" | "info".
+   * actions: extra buttons before Dismiss, [{label, testid, onClick}].
+   */
+  notify(message, kind = 'error', actions = []) {
     const box = $('notice');
     if (!box) return;
     shownNotice = message || '';
@@ -188,6 +320,7 @@ export const app = {
     box.dataset.kind = kind;
     fill(box,
       h('p', { class: 'notice-text' }, message),
+      actions.map((a) => h('button', { type: 'button', class: 'btn', testid: a.testid, onClick: a.onClick }, a.label)),
       h('button', { type: 'button', class: 'btn btn-quiet', onClick: () => app.notify('') }, 'Dismiss'));
     box.hidden = false;
   },
@@ -214,7 +347,9 @@ export const app = {
   /** Delete the open pack; another one (or a fresh one) is opened in its place. */
   remove() {
     const id = app.pack.id;
-    dirty.delete(id);
+    for (const set of [conflicts, suspects, replacing]) set.delete(id);
+    unsaved.delete(id);
+    showStale();
     app.packs = app.packs.filter((p) => p.id !== id);
     const gone = () => deletePack(id).then(() => announce('delete', id), () => {});
     if (app.packs.length) {
@@ -270,19 +405,69 @@ async function importFile(file) {
     app.notify(`${why}. Nothing was changed.`);
     return;
   }
+  // The save counter belongs to this browser's storage, not to the file.
+  delete pack.savedSeq;
   const existing = app.packs.find((p) => p.id === pack.id);
-  if (existing && !window.confirm(`"${packLabel(existing)}" is already here. Replace it with the version in the file?\n\nCancel opens the file as a separate copy instead.`)) {
-    pack.id = uid();
+  if (existing) {
+    // Orders that are issued in storage stay exactly as they are, whatever the file holds.
+    const issued = await storedIssued(existing);
+    const kept = issued.length ? ` Its ${orders(issued.length)} will be kept as ${issued.length === 1 ? 'it is' : 'they are'} now, whatever the file holds.` : '';
+    if (window.confirm(`"${packLabel(existing)}" is already here. Replace it with the version in the file?${kept}\n\nCancel opens the file as a separate copy instead.`)) {
+      pack = mergeIssued(pack, issued).pack;
+    } else {
+      pack.id = uid();
+    }
   }
   app.notify('');
   app.add(pack);
 }
 
+const orders = (n) => `${n} issued purchase order${n === 1 ? '' : 's'}`;
+
+/** The issued orders of a pack: the ones in storage, and any on this page not stored yet. */
+async function storedIssued(pack) {
+  let stored = [];
+  try { stored = issuedOrders(await loadPack(pack.id)); } catch { stored = []; }
+  const ids = new Set(stored.map((po) => po.id));
+  return [...stored, ...issuedOrders(pack).filter((po) => !ids.has(po.id))];
+}
+
+/** JSON text for records that could not be opened as packs: they may hold anything at all. */
+function asideText(records) {
+  const inside = new WeakSet();
+  const safe = (v) => {
+    if (typeof v === 'bigint') return `${v}n`;
+    if (typeof v === 'function' || typeof v === 'symbol') return String(v);
+    if (v === null || typeof v !== 'object') return v;
+    if (inside.has(v)) return '[circular]';
+    inside.add(v);
+    let out;
+    if (Array.isArray(v)) out = v.map(safe);
+    else if (v instanceof Date) out = Number.isNaN(v.getTime()) ? null : v.toISOString();
+    else if (Object.getPrototypeOf(v) !== Object.prototype && Object.getPrototypeOf(v) !== null) out = `[${Object.prototype.toString.call(v).slice(8, -1)}]`;
+    else { out = {}; for (const key of Object.keys(v)) out[key] = safe(v[key]); }
+    inside.delete(v);
+    return out;
+  };
+  return JSON.stringify({ format: 'chozen-techpack-set-aside', savedAt: new Date().toISOString(), records: records.map(safe) }, null, 1);
+}
+
+async function downloadAside() {
+  let records = [];
+  try { records = await loadAside(); } catch { records = []; }
+  if (!records.length) { app.notify('There are no set-aside packs to download.', 'info'); return; }
+  downloadText(`chozen-techpack-set-aside-${new Date().toISOString().slice(0, 10)}.json`, asideText(records), 'application/json');
+}
+
 function wireBar() {
   $('pack-select').addEventListener('change', (e) => app.open(e.target.value));
   $('new-pack').addEventListener('click', () => app.add(newPack()));
-  $('delete-pack').addEventListener('click', () => {
-    if (window.confirm(`Delete "${packLabel(app.pack)}" from this browser? This cannot be undone. Export the pack first if you may need it again.`)) app.remove();
+  $('delete-pack').addEventListener('click', async () => {
+    const { id } = app.pack;
+    const n = (await storedIssued(app.pack)).length;
+    if (app.pack.id !== id) return;
+    const also = n ? ` Its ${orders(n)} will be deleted too.` : '';
+    if (window.confirm(`Delete "${packLabel(app.pack)}" from this browser?${also} This cannot be undone. Export the pack first if you may need it again.`)) app.remove();
   });
   $('import-pack').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
@@ -291,7 +476,9 @@ function wireBar() {
   });
   $('export-pack').addEventListener('click', () => {
     const name = fileSlug(app.pack.header?.styleNumber || app.pack.header?.styleName, 'tech-pack');
-    downloadText(`${name}.techpack.json`, serializePack(app.pack), 'application/json');
+    // The save counter is this browser's bookkeeping and stays out of the file.
+    const { savedSeq: _seq, ...pack } = app.pack;
+    downloadText(`${name}.techpack.json`, serializePack(pack), 'application/json');
   });
   $('export-csv').addEventListener('click', () => {
     const name = fileSlug(app.pack.header?.styleNumber || app.pack.header?.styleName, 'tech-pack');
@@ -305,9 +492,13 @@ function wireBar() {
     }
     window.print();
   });
-  $('reset').addEventListener('click', () => {
-    if (!window.confirm('Reset this pack? Everything in it, photos and purchase orders included, will be cleared. This cannot be undone.')) return;
-    app.update(() => newPack(), { bump: false, sections: 'all' });
+  $('reset').addEventListener('click', async () => {
+    const { id } = app.pack;
+    const n = (await storedIssued(app.pack)).length;
+    if (app.pack.id !== id) return;
+    const also = n ? ` This deletes its ${orders(n)} as well.` : '';
+    if (!window.confirm(`Reset this pack? Everything in it, photos and purchase orders included, will be cleared.${also} This cannot be undone.`)) return;
+    app.update(() => newPack(), { bump: false, sections: 'all', dropIssued: true });
     app.notify('');
   });
 }
@@ -328,7 +519,7 @@ async function start() {
   if (!app.packs.length) {
     const pack = newPack();
     app.packs = [pack];
-    await savePacks([pack]).catch(() => {});
+    await savePacks([{ pack }]).catch(() => {});
     await setCurrent(pack.id).catch(() => {});
   }
   app.pack = app.packs.find((p) => p.id === state.currentId) || app.packs[0];
@@ -352,11 +543,16 @@ async function start() {
   new ResizeObserver(() => fitPreview(previewRoot, app.pack.paper)).observe(previewRoot.parentElement);
   // The last edit before the tab is closed, reloaded or hidden is written at once.
   window.addEventListener('pagehide', persistNow);
+  // Changes waiting for the "which version" choice exist only on this page: ask before leaving it.
+  window.addEventListener('beforeunload', (e) => { if (conflicts.size) { e.preventDefault(); e.returnValue = ''; } });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') persistNow(); });
   if (channel) channel.onmessage = (e) => { onRemote(e.data).catch(() => {}); };
-  setSaveStatus(storageMode() === 'memory' ? 'Not saved: this browser is blocking storage. Use Export pack to keep your work.' : 'Saved', storageMode() === 'memory');
+  showStatus();
   if (storageMode() === 'memory') app.notify(NO_STORAGE);
-  else if (aside.length) app.notify(aside.length === 1 ? 'One saved pack could not be opened and was set aside.' : `${aside.length} saved packs could not be opened and were set aside.`);
+  else if (aside.length) {
+    app.notify(`${aside.length === 1 ? 'One saved pack could not be opened and was set aside.' : `${aside.length} saved packs could not be opened and were set aside.`} Download keeps a copy of what was set aside as a file.`,
+      'error', [{ label: 'Download', testid: 'aside-download', onClick: downloadAside }]);
+  }
   document.body.dataset.ready = 'true';
 }
 

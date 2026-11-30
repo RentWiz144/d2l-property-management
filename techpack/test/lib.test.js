@@ -10,7 +10,8 @@ import {
 import { parseNum, gradeRow, gradeIssues } from '../public/lib/grading.js';
 import { toInches, toCm, fmt } from '../public/lib/units.js';
 import { measurementsCsv } from '../public/lib/csv.js';
-import { newPO, poTotals, issuePO, poView, parseQty, parseMoney } from '../public/lib/po.js';
+import { newPO, poTotals, issuePO, poView, parseQty, parseMoney, fmtUnitPrice, mergeIssued, issuedOrders, draftUnits } from '../public/lib/po.js';
+import { mapLines, remapMarkers } from '../public/lib/markers.js';
 import { hexToLab, deltaE, dominantColours, nearestRef } from '../public/lib/colour.js';
 import { COLOUR_REF } from '../public/lib/colour-ref.js';
 
@@ -35,7 +36,7 @@ test('poTotals', () => { const p=newPack(); p.colourways=[{id:'c1',name:'Black',
   const po=newPO(p,'PO-001'); po.qty={c1:{S:10,M:20},c2:{M:5}}; po.price={c1:12.5,c2:14};
   const t=poTotals(po,p); assert.equal(t.units,35); assert.equal(t.amount,445); assert.equal(t.bySize.M,25); assert.equal(t.byColourway.c1.amount,375); });
 test('issuePO freezes a snapshot', () => { const p=newPack(); p.header.styleNumber='CZ-1'; p.colourways=[{id:'c1',name:'Black',colours:[]}];
-  const d=newPO(p,'PO-001'); d.qty={c1:{M:1}};
+  const d=newPO(p,'PO-001'); d.qty={c1:{M:1}}; d.price={c1:1}; // F3: a colourway with quantities needs a unit price
   const po=issuePO(d,p); p.colourways[0].name='Renamed'; p.header.sizeRange='S, M';
   const v=poView(po,p); assert.equal(v.colourways[0].name,'Black'); assert.equal(v.sizes.length,7); assert.equal(po.packRevision,1); assert.equal(po.status,'issued'); });
 test('nearestRef picks the closest', () => { const ref=[{code:'A',name:'black',hex:'#000000'},{code:'B',name:'white',hex:'#ffffff'}]; assert.equal(nearestRef('#111111',ref).code,'A'); });
@@ -133,7 +134,7 @@ test('csv: text, comma-decimal and blank cells, in cm and inches', () => {
   p.unit = 'in';
   const inch = measurementsCsv(p); noNaN(inch);
   assert.equal(inch.split('\r\n')[0], '\uFEFFPOM,Measurement (in),Tol +/-,XS,S,M,L,XL,2XL,3XL');
-  assert.deepEqual(inch.split('\r\n')[1].split(',').slice(3), ['', 'n/a', '4.92', '21.26', '', '', '']);
+  assert.deepEqual(inch.split('\r\n')[1].split(',').slice(3), ['', 'n/a', '4.921', '21.26', '', '', '']);
 });
 test('csv follows an edited size range and survives an empty pack', () => {
   const p = newPack(); p.header.sizeRange = 'L, S'; p.rows[0].values = { S: '50', M: '52', L: '54' };
@@ -297,7 +298,7 @@ test('COLOUR_REF: unique plain codes with names, no licensed colour codes', () =
 test('public/lib uses no Node-only APIs', () => {
   const dir = fileURLToPath(new URL('../public/lib/', import.meta.url));
   const files = readdirSync(dir).filter((f) => f.endsWith('.js'));
-  assert.deepEqual(files.sort(), ['colour-ref.js', 'colour.js', 'csv.js', 'grading.js', 'pack.js', 'po.js', 'units.js']);
+  assert.deepEqual(files.sort(), ['colour-ref.js', 'colour.js', 'csv.js', 'grading.js', 'markers.js', 'pack.js', 'po.js', 'units.js']);
   for (const f of files) {
     const src = readFileSync(dir + f, 'utf8');
     assert.doesNotMatch(src, /node:|\brequire\(|\bprocess\.|\bBuffer\b|\b__dirname\b|from ['"](fs|path|crypto|os|util)['"]/, f);
@@ -475,7 +476,7 @@ test('poTotals rounds each line to cents before adding the lines up', () => {
 // ---------------------------------------------------------------- 4. issued purchase orders are frozen
 test('issuePO records the pack revision and its date', () => {
   const p = packWith('Black'); p.revision = 4; p.revisionDate = '2026-03-09';
-  const d = newPO(p, 'PO-1'); d.qty = { c1: { M: 1 } };
+  const d = newPO(p, 'PO-1'); d.qty = { c1: { M: 1 } }; d.price = { c1: 1 }; // F3: quantities need a unit price
   const po = issuePO(d, p);
   assert.equal(po.packRevision, 4); assert.equal(po.packRevisionDate, '2026-03-09');
   assert.match(po.issuedAt, /^\d{4}-\d{2}-\d{2}T/);
@@ -532,9 +533,16 @@ test('issuePO refuses with a plain message until the order can be issued', () =>
   plain(() => issuePO({ ...good(), qty: { c1: { M: 'ten' } } }, p), 'Fix the highlighted quantities or prices first.'); // something was typed: say fix it, not "enter one"
   plain(() => issuePO({ ...good(), price: { c1: 'abc' } }, p), 'Fix the highlighted quantities or prices first.');
   plain(() => issuePO({ ...good(), price: { c1: -1 } }, p), 'Fix the highlighted quantities or prices first.');
-  // a blank price is allowed (price agreed later); it is frozen as 0
-  const noPrice = issuePO({ ...good(), price: {} }, p);
-  assert.equal(noPrice.status, 'issued'); assert.equal(poTotals(noPrice, p).amount, 0); assert.equal(poTotals(noPrice, p).units, 10);
+  // F3: a colourway that has quantities must have a unit price that can be read (a typed 0 counts)
+  const NO_PRICE = 'Enter a unit price for every colourway that has quantities first.';
+  plain(() => issuePO({ ...good(), price: {} }, p), NO_PRICE);
+  plain(() => issuePO({ ...good(), price: { c1: '  ' } }, p), NO_PRICE);
+  plain(() => issuePO({ ...good(), price: { c1: null } }, p), NO_PRICE);
+  const two = packWith('Black', 'Silver');
+  plain(() => issuePO({ ...good(), qty: { c1: { M: 10 }, c2: { L: 1 } }, price: { c1: 5 } }, two), NO_PRICE);
+  assert.equal(issuePO({ ...good(), price: { c1: 5 } }, two).status, 'issued'); // Silver has no quantities, so it needs no price
+  const free = issuePO({ ...good(), price: { c1: '0' } }, p);
+  assert.equal(free.status, 'issued'); assert.equal(poTotals(free, p).amount, 0); assert.equal(poTotals(free, p).units, 10);
   assert.equal(issuePO(good(), p).status, 'issued');
   assert.equal(issuePO({ ...good(), number: 7 }, p).status, 'issued');
 });
@@ -822,11 +830,11 @@ test('csv numeric cells use the same decimals as fmt() for the unit; a non-numer
     { letter: 'C', name: 'HEM', tol: 'see note', values: {} }, { letter: 'D', name: 'RIB', tol: '', values: {} }, { letter: 'E', name: 'X', tol: 0.5, values: {} }];
   const cm = measurementsCsv(p).slice(1).split('\r\n');
   assert.equal(cm[1], `A,CHEST,${fmt('1', 'cm')},${fmt('54', 'cm')},${fmt('54.25', 'cm')},${fmt('12,5', 'cm')}`);
-  assert.equal(cm[1], 'A,CHEST,1.0,54.0,54.3,12.5'); assert.equal(cm[2], 'B,CUFF,1/2,0.0,0.0,7.0'); assert.equal(cm[3], 'C,HEM,see note,,,'); assert.equal(cm[4], 'D,RIB,,,,'); assert.equal(cm[5], 'E,X,0.5,,,');
+  assert.equal(cm[1], 'A,CHEST,1.0,54.0,54.25,12.5'); assert.equal(cm[2], 'B,CUFF,1/2,0.0,0.0,7.0'); assert.equal(cm[3], 'C,HEM,see note,,,'); assert.equal(cm[4], 'D,RIB,,,,'); assert.equal(cm[5], 'E,X,0.5,,,');
   p.unit = 'in';
   const inch = measurementsCsv(p).slice(1).split('\r\n');
   assert.equal(inch[1], `A,CHEST,${fmt(toInches('1'), 'in')},${fmt(toInches('54'), 'in')},${fmt(toInches('54.25'), 'in')},${fmt(toInches('12,5'), 'in')}`);
-  assert.equal(inch[1], 'A,CHEST,0.39,21.26,21.36,4.92'); assert.equal(inch[2], 'B,CUFF,1/2,0.00,0.00,2.76'); assert.equal(inch[3], 'C,HEM,see note,,,');
+  assert.equal(inch[1], 'A,CHEST,0.394,21.26,21.358,4.921'); assert.equal(inch[2], 'B,CUFF,1/2,0.00,0.00,2.756'); assert.equal(inch[3], 'C,HEM,see note,,,');
 });
 test('csv quotes commas, quotes, line feeds and bare carriage returns', () => {
   const p = newPack(); p.header.sizeRange = 'S';
@@ -912,4 +920,172 @@ test('parsePack turns a label image caption that is not text into ""', () => {
   assert.equal(p.labelImages[1].label, 'Hang tag');
   assert.equal(p.labelImages[2].label, '');
   assert.doesNotThrow(() => p.labelImages.map((l) => String(l.label)));
+});
+
+// ================================================================ final review fixes (F1 to F15)
+
+test('F12 fmt: cm shows up to 2 decimals and at least 1; inches up to 3 and at least 2', () => {
+  for (const [v, want] of [[54, '54.0'], [54.3, '54.3'], [54.25, '54.25'], [54.256, '54.26'], ['54,25', '54.25'], [0, '0.0'], [-0.001, '0.0'], [100, '100.0'], [0.05, '0.05']]) assert.equal(fmt(v, 'cm'), want, `cm ${v}`);
+  for (const [v, want] of [[21.375, '21.375'], [18.11, '18.11'], [18.1, '18.10'], [5, '5.00'], [21.3754, '21.375'], [21.3756, '21.376'], [0, '0.00'], [-0.0001, '0.00']]) assert.equal(fmt(v, 'in'), want, `in ${v}`);
+  assert.equal(fmt(toInches(46), 'in'), '18.11');
+  // a tolerance follows the same rule, in the table and in the CSV
+  const p = newPack(); p.header.sizeRange = 'M'; p.rows = [{ letter: 'A', name: 'CHEST', tol: '0.75', values: { M: '54.25' } }];
+  assert.equal(measurementsCsv(p).slice(1).split('\r\n')[1], 'A,CHEST,0.75,54.25');
+  p.unit = 'in';
+  assert.equal(measurementsCsv(p).slice(1).split('\r\n')[1], `A,CHEST,${fmt(toInches(0.75), 'in')},${fmt(toInches(54.25), 'in')}`);
+  assert.equal(fmt(toInches(54.25), 'in'), '21.358');
+});
+
+test('F2 unit price: up to 4 decimals are read, more is invalid; printed with 2 to 4 decimals', () => {
+  for (const [v, n] of [['12.345', 12.345], ['12.3456', 12.3456], [12.345, 12.345], ['.1234', 0.1234], ['1,250.1234', 1250.1234], [0.1 + 0.2, 0.3]]) assert.equal(parseMoney(v), n, JSON.stringify(v));
+  for (const v of ['12.34567', '0.00001', 12.34567, '1,250.12345', '.12345']) assert.equal(parseMoney(v), null, JSON.stringify(v));
+  for (const [n, want] of [[12.345, '12.345'], [12.5, '12.50'], [12, '12.00'], [12.3456, '12.3456'], [1250, '1,250.00'], [1234567.891, '1,234,567.891'], [0, '0.00']]) assert.equal(fmtUnitPrice(n), want);
+  for (const v of [null, undefined, 'x', NaN, Infinity]) assert.equal(fmtUnitPrice(v), '');
+  const p = packWith('Black', 'Silver');
+  const po = newPO(p, 'PO-1'); po.qty = { c1: { M: 100 }, c2: { M: 1 } }; po.price = { c1: '12.345', c2: '1.23456' };
+  const t = poTotals(po, p);
+  assert.equal(t.byColourway.c1.amount, 1234.5); // 100 x 12.345, rounded to cents
+  assert.deepEqual(t.invalid, [{ colourwayId: 'c2', field: 'price' }]);
+  assert.equal(t.byColourway.c2.amount, 0);
+  assert.throws(() => issuePO(po, p), /Fix the highlighted quantities or prices first\./);
+  po.price.c2 = '1.2345';
+  const issued = issuePO(po, p);
+  assert.equal(issued.snapshot.price.c1, 12.345); assert.equal(poTotals(issued, p).amount, 1235.73);
+});
+
+test('F4 issuePO refuses a number another issued order already uses, ignoring case and spaces', () => {
+  const p = packWith('Black');
+  const draft = (number) => { const d = newPO(p, number); d.qty = { c1: { M: 10 } }; d.price = { c1: 5 }; return d; };
+  const first = issuePO(draft('PO-7'), p);
+  p.pos = [first, draft('PO-7')];
+  const TAKEN = 'Another issued purchase order already uses this number.';
+  for (const number of ['PO-7', ' po-7 ', 'Po-7']) assert.throws(() => issuePO({ ...p.pos[1], number }, p), (e) => e.message === TAKEN, number);
+  assert.equal(issuePO({ ...p.pos[1], number: 'PO-8' }, p).status, 'issued');
+  // a draft with the same number does not block; nor does the order itself
+  p.pos = [draft('PO-9'), draft('PO-9')];
+  assert.equal(issuePO(p.pos[1], p).status, 'issued');
+  assert.equal(issuePO(first, { ...p, pos: [first] }).status, 'issued');
+  // the list to check against can be given
+  assert.throws(() => issuePO(draft('po-7'), p, [first]), (e) => e.message === TAKEN);
+  assert.equal(issuePO(draft('po-7'), { ...p, pos: [first] }, []).status, 'issued');
+});
+
+test('F1 mergeIssued: issued orders in storage are put back exactly as stored, by id', () => {
+  const p = packWith('Black');
+  const draft = (number, qty) => { const d = newPO(p, number); d.qty = { c1: { M: qty } }; d.price = { c1: 5 }; return d; };
+  const d1 = draft('PO-1', 20);
+  const stored = issuePO(d1, p);
+  // this tab still has it as a draft, with other quantities, and a draft of its own
+  const mine = { ...p, pos: [{ ...d1, qty: { c1: { M: 99 } } }, draft('PO-2', 3)] };
+  const { pack, changed } = mergeIssued(mine, [stored]);
+  assert.equal(changed, true);
+  assert.deepEqual(pack.pos[0], stored); assert.notEqual(pack.pos[0], stored);
+  assert.equal(pack.pos[1], mine.pos[1]);
+  assert.equal(mine.pos[0].status, 'draft', 'the input is not changed');
+  // dropped here: it comes back
+  const dropped = mergeIssued({ ...p, pos: [mine.pos[1]] }, [stored]);
+  assert.deepEqual(dropped.pack.pos.map((x) => x.number), ['PO-1', 'PO-2']);
+  assert.deepEqual(dropped.pack.pos[0], stored);
+  // changed here after issuing (should never happen): the stored one wins
+  const tampered = JSON.parse(JSON.stringify(stored)); tampered.snapshot.qty.c1.M = 1; tampered.notes = 'edited';
+  assert.deepEqual(mergeIssued({ ...p, pos: [tampered] }, [stored]).pack.pos, [stored]);
+  // nothing to do: the very same pack object comes back
+  const same = { ...p, pos: [JSON.parse(JSON.stringify(stored)), mine.pos[1]] };
+  assert.equal(mergeIssued(same, [stored]).pack, same); assert.equal(mergeIssued(same, [stored]).changed, false);
+  assert.equal(mergeIssued(mine, []).pack, mine); assert.equal(mergeIssued(mine, null).pack, mine);
+  // only issued orders are forced: a stored draft never overrides this tab
+  assert.equal(mergeIssued(mine, [d1]).pack, mine);
+  // an order issued here while storage has none of that id is left alone
+  const here = { ...p, pos: [issuePO(draft('PO-3', 4), p)] };
+  assert.equal(mergeIssued(here, [stored]).pack.pos.length, 2); assert.equal(mergeIssued(here, [stored]).pack.pos[1], here.pos[0]);
+  assert.deepEqual(issuedOrders({ pos: [d1, stored, null, 'x'] }), [stored]);
+  assert.deepEqual(issuedOrders(null), []); assert.deepEqual(issuedOrders({ pos: 'x' }), []);
+  for (const bad of [null, undefined, 7, 'x']) assert.equal(mergeIssued(bad, [stored]).pack, bad);
+});
+
+test('F11 draftUnits counts what removing a colourway or sizes would take out of draft orders', () => {
+  const p = packWith('Black', 'Silver');
+  const d1 = newPO(p, 'PO-1'); d1.qty = { c1: { M: '20', L: 10, XL: 'ten' }, c2: { M: 5 }, gone: { M: 400 } };
+  const d2 = newPO(p, ''); d2.qty = { c1: { l: 3, GONE: 9 } };
+  const issued = issuePO({ ...newPO(p, 'PO-3'), qty: { c1: { M: 1000 } }, price: { c1: 1 } }, p);
+  p.pos = [d1, d2, issued];
+  assert.deepEqual(draftUnits(p, { colourwayId: 'c1' }), { units: 30, orders: ['PO-1'] });
+  assert.deepEqual(draftUnits(p, { colourwayId: 'c2' }), { units: 5, orders: ['PO-1'] });
+  assert.deepEqual(draftUnits(p, { colourwayId: 'nobody' }), { units: 0, orders: [] });
+  assert.deepEqual(draftUnits(p, { sizes: ['m'] }), { units: 25, orders: ['PO-1'] });
+  assert.deepEqual(draftUnits(p, { sizes: ['L', 'M', '3XL'] }), { units: 35, orders: ['PO-1'] });
+  assert.deepEqual(draftUnits(p, { sizes: [] }), { units: 0, orders: [] });
+  d2.qty = { c2: { S: 2 } };
+  assert.deepEqual(draftUnits(p, { sizes: ['S'] }), { units: 2, orders: ['no number'] });
+  assert.deepEqual(draftUnits(null, { sizes: ['S'] }), { units: 0, orders: [] });
+});
+
+test('F9 mapLines follows removed, inserted, edited, split and joined lines', () => {
+  const four = ['one', 'two', 'three', 'four'];
+  assert.deepEqual(mapLines(four, four), { ok: true, map: [1, 2, 3, 4], shift: 0 });
+  assert.deepEqual(mapLines(four, ['one', 'three', 'four']), { ok: true, map: [1, 0, 2, 3], shift: -1 });
+  assert.deepEqual(mapLines(four, ['three', 'four']), { ok: true, map: [0, 0, 1, 2], shift: -2 });
+  assert.deepEqual(mapLines(four, ['one', 'two', 'three']), { ok: true, map: [1, 2, 3, 0], shift: -1 });
+  assert.deepEqual(mapLines(four, []), { ok: true, map: [0, 0, 0, 0], shift: -4 });
+  assert.deepEqual(mapLines(four, ['one', 'new', 'two', 'three', 'four']), { ok: true, map: [1, 3, 4, 5], shift: 1 });
+  assert.deepEqual(mapLines(four, ['zero', 'and', ...four]), { ok: true, map: [3, 4, 5, 6], shift: 2 });
+  // lines added at the end are text catching up with markers already placed: nothing moves
+  assert.deepEqual(mapLines(four, [...four, 'five']), { ok: true, map: [1, 2, 3, 4], shift: 0 });
+  assert.deepEqual(mapLines([], ['one']), { ok: true, map: [], shift: 0 });
+  // one line edited where it stands (every keystroke is one of these)
+  assert.deepEqual(mapLines(four, ['one', 'twoo', 'three', 'four']), { ok: true, map: [1, 2, 3, 4], shift: 0 });
+  // Enter in the middle of a line; Backspace at the start of one
+  assert.deepEqual(mapLines(four, ['one', 'tw', 'o', 'three', 'four']), { ok: true, map: [1, 2, 4, 5], shift: 1 });
+  assert.deepEqual(mapLines(four, ['one', 'twothree', 'four']), { ok: true, map: [1, 2, 0, 3], shift: -1 });
+  assert.deepEqual(mapLines(four, ['one', 'x three', 'four']), { ok: true, map: [1, 0, 2, 3], shift: -1 });
+  // several lines rewritten at once: cannot be followed, everything stays
+  assert.deepEqual(mapLines(four, ['one', 'TWO', 'THREE', 'four']), { ok: false, map: [1, 2, 3, 4], shift: 0 });
+  assert.deepEqual(mapLines(four, ['one', 'three', 'two', 'four']), { ok: false, map: [1, 2, 3, 4], shift: 0 });
+  assert.deepEqual(mapLines(four, ['a', 'b', 'c']), { ok: false, map: [1, 2, 3, 4], shift: 0 });
+  assert.deepEqual(mapLines(four, ['one', 'something else', 'four']), { ok: false, map: [1, 2, 3, 4], shift: 0 });
+  assert.deepEqual(mapLines(null, undefined), { ok: true, map: [], shift: 0 });
+  // identical lines: the count still comes out right
+  assert.deepEqual(mapLines(['a', 'a', 'a'], ['a', 'a']).map.filter(Boolean).length, 2);
+});
+
+test('F9 remapMarkers keeps each marker with its own line', () => {
+  const four = ['one', 'two', 'three', 'four'];
+  const at = (n, x) => ({ n, x, y: 0.5 });
+  const markers = { front: [at(1, 0.1), at(3, 0.3)], back: [at(2, 0.2), at(4, 0.4)], note: 'kept' };
+  // line two removed: its marker goes, three and four move up and stay where they were placed
+  const cut = remapMarkers(markers, four, ['one', 'three', 'four']);
+  assert.deepEqual(cut, { markers: { front: [at(1, 0.1), at(2, 0.3)], back: [at(3, 0.4)], note: 'kept' }, changed: true, ok: true });
+  assert.deepEqual(markers.front, [at(1, 0.1), at(3, 0.3)], 'the input is not changed');
+  // a line inserted after one: later markers move down
+  const added = remapMarkers(markers, four, ['one', 'new', 'two', 'three', 'four']);
+  assert.deepEqual([added.markers.front.map((m) => m.n), added.markers.back.map((m) => m.n)], [[1, 4], [3, 5]]);
+  // typing in a line, or adding one at the end, moves nothing and returns the same object
+  for (const now of [['one', 'two!', 'three', 'four'], [...four, 'five'], four]) {
+    const r = remapMarkers(markers, four, now);
+    assert.equal(r.markers, markers); assert.equal(r.changed, false); assert.equal(r.ok, true);
+  }
+  // cannot be followed: markers kept, and the caller is told
+  const lost = remapMarkers(markers, four, ['one', 'THREE', 'TWO', 'four']);
+  assert.equal(lost.markers, markers); assert.equal(lost.ok, false); assert.equal(lost.changed, false);
+  // a marker with no text yet: it stays when its line is typed, and moves with the text otherwise
+  const ahead = { front: [at(1, 0.1), at(2, 0.2), at(3, 0.3)], back: [] };
+  assert.equal(remapMarkers(ahead, [], ['one']).markers, ahead);
+  assert.equal(remapMarkers(ahead, ['one'], ['one', 'two']).markers, ahead);
+  assert.deepEqual(remapMarkers(ahead, ['one', 'two'], ['two']).markers.front.map((m) => m.n), [1, 2]);
+  assert.deepEqual(remapMarkers(ahead, ['one', 'two'], ['zero', 'one', 'two']).markers.front.map((m) => m.n), [2, 3, 4]);
+  // no two markers ever share a number, and odd input is survived
+  const all = remapMarkers({ front: [at(1, 0), at(2, 0), at(5, 0)], back: [at(3, 0)] }, four, ['one']);
+  const ns = [...all.markers.front, ...all.markers.back].map((m) => m.n);
+  assert.equal(new Set(ns).size, ns.length);
+  assert.equal(remapMarkers(null, four, ['one']).changed, false);
+  assert.deepEqual(remapMarkers({ front: [{ n: 'x', x: 0, y: 0 }, null], back: 7 }, four, ['one']).markers.front, [{ n: 'x', x: 0, y: 0 }, null]);
+});
+
+test('F15 parsePack keeps the "estimated by AI" flags as true or false, and adds none to a pack that has none', () => {
+  const p = newPack();
+  assert.ok(!('aiMeasurements' in parsePack(serializePack(p))) && !('measurementsConfirmed' in parsePack(serializePack(p))));
+  const flagged = parsePack(serializePack({ ...p, aiMeasurements: true, measurementsConfirmed: false }));
+  assert.equal(flagged.aiMeasurements, true); assert.equal(flagged.measurementsConfirmed, false);
+  const odd = parsePack(serializePack({ ...p, aiMeasurements: 'yes', measurementsConfirmed: { toString: 1 } }));
+  assert.equal(odd.aiMeasurements, false); assert.equal(odd.measurementsConfirmed, false);
 });

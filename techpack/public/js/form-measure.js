@@ -119,6 +119,14 @@ export function measurementsSection(app) {
       h('div', { class: 'toolbar' }, aiButton('Measurement finder', { testid: 'finder-open', onClick: () => openFinder(app) })),
       h('p', { class: 'hint' }, 'Estimates measurements from a photo of the garment being worn. You review every number before anything is imported.')),
     aiHome('measurements'),
+    // Shown once measurements have been imported from the measurement finder: until it is
+    // ticked, the printed measurement sheet says that some numbers are AI estimates.
+    pack.aiMeasurements === true ? h('div', { class: 'ai-confirm' },
+      check('Measurements confirmed', {
+        testid: 'measurements-confirmed', checked: pack.measurementsConfirmed === true,
+        onChange: (on) => app.update((p) => { p.measurementsConfirmed = on; }, { bump: false }),
+      }),
+      h('p', { class: 'hint' }, 'Some measurements here were estimated by AI from a photo. Until this is ticked, the printed measurement sheet says so. Tick it once a pattern maker has confirmed the numbers.')) : null,
     sizes.length ? null : h('p', { class: 'empty' }, 'Add sizes to the size range in Header to enter measurements.'),
     h('div', { class: 'poms' }, pack.rows.map((row) => rowCard(app, row, sizes, base))),
     h('div', { class: 'toolbar' },
