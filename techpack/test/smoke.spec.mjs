@@ -2741,6 +2741,339 @@ checks.push(
   } },
 );
 
+// ---- Third review fixes (H1 to H6) -----------------------------------------------------------
+
+const ALREADY_ISSUED = 'This purchase order was already issued in another tab. Showing the issued version.';
+const LATE_WRITE = 'A pack that was deleted in another tab was closed. Changes made to it afterwards were not kept.';
+
+/** Change the page's database directly, without the app's help: "clear" a store, or "put" {value, key}. */
+const idbDo = (page, store, op, arg = {}) => page.evaluate(([name, what, x]) => new Promise((resolve, reject) => {
+  const open = indexedDB.open('chozen-techpack');
+  open.onerror = () => reject(open.error);
+  open.onsuccess = () => {
+    const db = open.result;
+    const t = db.transaction([name], 'readwrite');
+    if (what === 'clear') t.objectStore(name).clear();
+    else if (x.key === undefined) t.objectStore(name).put(x.value);
+    else t.objectStore(name).put(x.value, x.key);
+    t.oncomplete = () => { db.close(); resolve(); };
+    t.onerror = () => reject(t.error);
+  };
+}), [store, op, arg]);
+
+/** Tab A holds a pack with one issued order (M 20, L 10 at 12.5); tab B has it open too, deaf to other tabs if asked. */
+async function issuedTabs(ctx, { deaf = false } = {}) {
+  const fresh = await freshContext(ctx);
+  const a = await fresh.open();
+  await draftOrder(a);
+  await issueOrder(a);
+  const id = await packId(a);
+  const b = await fresh.open(deaf ? deafHook : undefined);
+  await expectIssuedAsIssued(b, 'tab B');
+  if (deaf) await b.evaluate(() => { window.__deaf = true; });
+  return { ...fresh, a, b, id };
+}
+/** Reset the open pack (its id is `id`): the blank pack that takes its place has another id. */
+async function resetPack(page, id) {
+  const asked = nextDialog(page, true);
+  await page.click(tid('reset'));
+  assert.match(await asked, /^Reset this pack\? .*This deletes its 1 issued purchase order as well\./);
+  await expectValue(page, 'field-styleName', '');
+  await page.waitForFunction(([sel, v]) => document.querySelector(sel)?.value !== v, [tid('pack-select'), id])
+    .catch(() => assert.fail('after Reset the pack still has its old id'));
+  await waitSaved(page);
+  assert.deepEqual(await page.$$eval(`${tid('pack-select')} option`, (els) => els.map((o) => o.value)), [await packId(page)], 'tab A lists only the new pack');
+}
+/** Every order a stored pack marks as issued has its record in the issued store. */
+async function expectAllProtected(page) {
+  const issued = (await idbAll(page, 'issued')).map(([key]) => key);
+  for (const [key, raw] of await idbAll(page, 'packs')) {
+    for (const po of raw.pos || []) if (po?.status === 'issued') assert.ok(issued.includes(`${key}:${po.id}`), `pack ${key} holds an issued order with no record in the issued store`);
+  }
+}
+
+checks.push(
+  { name: 'H1 Reset in tab A while tab B is mid-typing: the old pack is deleted for good and the blank pack has a new id; B is asked "Save it again as a copy" / "Discard" (never "Keep mine and overwrite"), and its copy keeps the order protected under the copy\'s id', async fn(ctx) {
+    const { a, b, id, context, problems } = await issuedTabs(ctx);
+    try {
+      await b.evaluate((sel) => {
+        const input = document.querySelector(sel);
+        let n = 0;
+        const type = () => { n += 1; input.value = `Typed in tab B ${n}`; input.dispatchEvent(new Event('input', { bubbles: true })); };
+        type();
+        window.__typing = setInterval(type, 50);
+      }, tid('field-styleName'));
+      await resetPack(a, id);
+      const freshId = await packId(a);
+      await expectTombstone(a, id);
+      await b.waitForSelector(tid('deleted-notice'));
+      await stopTyping(b);
+      assert.equal(await b.isVisible(tid('stale-notice')), false, 'tab B offers "Keep mine and overwrite" after a Reset');
+      assert.deepEqual(await b.$$eval(`${tid('deleted-notice')} button`, (els) => els.map((e) => e.textContent)), ['Save it again as a copy', 'Discard']);
+      const typed = await b.inputValue(tid('field-styleName'));
+      // B's edits are not written while it waits: the old id stays gone
+      await b.fill(tid('field-designer'), 'Still typing');
+      await b.waitForTimeout(600);
+      await waitText(b, 'save-status', 'Not saved: deleted in another tab.');
+      await expectTombstone(a, id);
+      await expectAllProtected(a);
+      await b.click(tid('deleted-copy'));
+      await b.waitForSelector(tid('deleted-notice'), { state: 'hidden' });
+      await waitSaved(b);
+      const copyId = await packId(b);
+      assert.ok(copyId !== id && copyId !== freshId, 'the copy has an id of its own');
+      await expectTombstone(b, id);
+      assert.deepEqual((await idbAll(b, 'issued')).map(([, r]) => r.packId), [copyId], 'the copy\'s issued order has its record');
+      await expectAllProtected(b);
+      await reloadReady(b);
+      assert.equal(await packId(b), copyId);
+      await expectValue(b, 'field-styleName', typed);
+      await expectIssuedAsIssued(b, 'the copy after a reload');
+      assert.equal(await b.isVisible(tid('notice')), false, `nothing to report after the reload: ${await noticeText(b)}`);
+      // tab A keeps its blank pack and hears of the copy
+      await a.waitForFunction(([sel, v]) => [...document.querySelectorAll(`${sel} option`)].some((o) => o.value === v), [tid('pack-select'), copyId]);
+      assert.equal(await packId(a), freshId);
+      await expectValue(a, 'field-styleName', '');
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } },
+  { name: 'H1/H4 a tab that never heard of the Reset edits the old pack and writes as the page closes: the late write is dropped at the next load, no issued record is made for it, and the page says once that the changes were not kept', async fn(ctx) {
+    const { a, b, id, context, problems } = await issuedTabs(ctx, { deaf: true });
+    try {
+      await resetPack(a, id);
+      const freshId = await packId(a);
+      await expectTombstone(a, id);
+      // tab B still shows the old pack with its issued order; it edits and the page-close write follows at once
+      await b.evaluate((sel) => {
+        const input = document.querySelector(sel);
+        input.value = 'Typed after the reset';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        window.dispatchEvent(new Event('pagehide'));
+      }, tid('field-styleName'));
+      await b.waitForTimeout(300);
+      const late = (await idbAll(a, 'packs')).find(([key]) => key === id);
+      assert.ok(late && late[1].header.styleName === 'Typed after the reset' && late[1].pos[0].status === 'issued', 'the blind write did not reach storage, so this check proves nothing');
+      assert.ok(!(await idbAll(a, 'issued')).some(([, r]) => r.packId === id), 'the reset pack has issued records again');
+      // the next load drops it: nothing is healed for a deleted pack, and the page says so once
+      await b.reload();
+      await ready(b);
+      await waitNotice(b, LATE_WRITE);
+      assert.equal(await noticeText(b), `${LATE_WRITE}Dismiss`);
+      assert.deepEqual(await b.$$eval(`${tid('pack-select')} option`, (els) => els.map((o) => o.value)), [freshId]);
+      await expectValue(b, 'field-styleName', '');
+      assert.equal(await b.locator(tid('po-select')).count(), 0);
+      await expectTombstone(b, id);
+      await expectAllProtected(b);
+      await reloadReady(b);
+      assert.equal(await b.isVisible(tid('notice')), false, 'the notice is shown again on the next load');
+      await reloadReady(a);
+      assert.equal(await a.isVisible(tid('notice')), false);
+      assert.equal(await packId(a), freshId);
+      await expectTombstone(a, id);
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } },
+  { name: 'H1 an order the pack marks as issued that has lost its record in the issued store gets it back, on the next save and on the next load; after that a direct edit of the "packs" record that flips its frozen quantity is reverted on reload', async fn(ctx) {
+    const { open, context, problems } = await freshContext(ctx);
+    try {
+      const page = await open();
+      await draftOrder(page);
+      await issueOrder(page);
+      const id = await packId(page);
+      const before = await idbAll(page, 'issued');
+      assert.equal(before.length, 1);
+      // lost while the page is open: the next save gives the order its record again
+      await idbDo(page, 'issued', 'clear');
+      await page.fill(tid('field-designer'), 'After the loss');
+      await page.waitForFunction(() => true);
+      await waitText(page, 'save-status', 'Saving');
+      await waitSaved(page);
+      assert.deepEqual(await idbAll(page, 'issued'), before, 'the save did not restore the record');
+      // lost while the page is closed: the next load does
+      await idbDo(page, 'issued', 'clear');
+      await reloadReady(page);
+      assert.deepEqual(await idbAll(page, 'issued'), before, 'the load did not restore the record');
+      await expectIssuedAsIssued(page, 'after the record was restored');
+      // so the order is protected again: the pack record is edited by hand, the issued order is not moved
+      const record = (await idbAll(page, 'packs')).find(([key]) => key === id)[1];
+      const cw = Object.keys(record.pos[0].snapshot.qty)[0];
+      record.pos[0].snapshot.qty[cw].M = 999;
+      record.pos[0].snapshot.price[cw] = 1;
+      await idbDo(page, 'packs', 'put', { value: record });
+      assert.equal((await idbAll(page, 'packs')).find(([key]) => key === id)[1].pos[0].snapshot.qty[cw].M, 999);
+      await reloadReady(page);
+      await expectIssuedAsIssued(page, 'after the pack record was edited by hand');
+      assert.deepEqual(await idbAll(page, 'issued'), before);
+      await page.fill(tid('field-designer'), 'After the edit');
+      await waitText(page, 'save-status', 'Saving');
+      await waitSaved(page);
+      assert.equal((await idbAll(page, 'packs')).find(([key]) => key === id)[1].pos[0].snapshot.qty[cw].M, 20, 'the next save puts the issued order back into the pack record');
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } },
+  { name: 'H2 issuing an order another tab has already issued: this tab says so and shows the stored issued order (M 25), not its own version (M 20); the record is untouched', async fn(ctx) {
+    const fresh = await freshContext(ctx);
+    try {
+      const a = await fresh.open();
+      await draftOrder(a);
+      const b = await fresh.open(deafHook);
+      await expectValue(b, 'po-qty-0-M', '20');
+      await b.evaluate(() => { window.__deaf = true; });
+      await a.fill(tid('po-qty-0-M'), '25');
+      await waitText(a, 'po-total-units', '35');
+      await waitSaved(a);
+      await issueOrder(a);
+      const before = await idbAll(a, 'issued');
+      assert.equal(before.length, 1);
+      assert.equal(Object.values(before[0][1].po.snapshot.qty)[0].M, 25);
+      // tab B never heard: it still shows the draft with 20 and issues it
+      assert.match(await b.textContent(tid('po-status')), /^\s*Draft/);
+      await expectValue(b, 'po-qty-0-M', '20');
+      const asked = nextDialog(b, true);
+      await b.click(tid('po-issue'));
+      assert.match(await asked, /^Issue this purchase order\?/);
+      await waitNotice(b, ALREADY_ISSUED);
+      await waitText(b, 'po-status', 'Issued');
+      await expectValue(b, 'po-qty-0-M', '25');
+      assert.equal(await b.isEditable(tid('po-qty-0-M')), false);
+      await waitPo(b, 'USD 437.50');
+      assert.equal(await b.isVisible(tid('stale-notice')), false);
+      await waitSaved(b);
+      assert.deepEqual(await idbAll(b, 'issued'), before, 'the issued record was changed');
+      const shown = JSON.parse((await downloadText(b, 'export-pack')).text).pack.pos[0];
+      assert.deepEqual(shown, before[0][1].po, 'tab B shows the order exactly as tab A issued it');
+      await reloadReady(b);
+      await waitText(b, 'po-status', 'Issued');
+      await expectValue(b, 'po-qty-0-M', '25');
+      await a.reload();
+      await ready(a);
+      await expectValue(a, 'po-qty-0-M', '25');
+      assert.deepEqual(await idbAll(a, 'issued'), before);
+      assert.deepEqual(fresh.problems, []);
+    } finally {
+      await fresh.context.close();
+    }
+  } },
+  { name: 'H3 issuing an order of a pack that was deleted in another tab is refused: the order stays a draft, the deleted-pack notice shows and no issued record is left; a record left behind for a deleted pack is removed at the next load', async fn(ctx) {
+    const fresh = await freshContext(ctx);
+    try {
+      const a = await fresh.open();
+      await draftOrder(a);
+      const id = await packId(a);
+      const b = await fresh.open(deafHook);
+      await expectValue(b, 'po-qty-0-M', '20');
+      await b.evaluate(() => { window.__deaf = true; });
+      const gone = nextDialog(a, true);
+      await a.click(tid('delete-pack'));
+      assert.match(await gone, /^Delete "CZ-PO-1 · Order Jacket" from this browser\?/);
+      await a.waitForFunction(([sel, v]) => document.querySelector(sel)?.value !== v, [tid('pack-select'), id]);
+      await waitSaved(a);
+      await expectTombstone(a, id);
+      // tab B never heard of the delete and issues the order
+      const asked = nextDialog(b, true);
+      await b.click(tid('po-issue'));
+      assert.match(await asked, /^Issue this purchase order\?/);
+      await b.waitForSelector(tid('deleted-notice'));
+      assert.match((await b.textContent(tid('deleted-notice'))).replace(/\s+/g, ' '), /"CZ-PO-1 · Order Jacket" was deleted in another tab\./);
+      await waitText(b, 'save-status', 'Not saved: deleted in another tab.');
+      await b.waitForTimeout(400);
+      assert.match(await b.textContent(tid('po-status')), /^\s*Draft/, 'the order is shown as issued');
+      assert.equal(await b.isEditable(tid('po-qty-0-M')), true);
+      assert.equal(await b.isVisible(tid('notice')), false, `no other message: ${await noticeText(b)}`);
+      assert.deepEqual(await idbAll(b, 'issued'), [], 'an issued record was left for the deleted pack');
+      await expectTombstone(b, id);
+      // a record that did get left behind for a deleted pack (by an earlier version) goes at the next load
+      const orphan = { id: 'left-behind', status: 'issued', number: 'PO-X', snapshot: { sizes: [], colourways: [], qty: {}, price: {} } };
+      await idbDo(b, 'issued', 'put', { value: { packId: id, poId: orphan.id, po: orphan }, key: `${id}:${orphan.id}` });
+      assert.equal((await idbAll(b, 'issued')).length, 1);
+      await b.click(tid('deleted-discard'));
+      await b.waitForSelector(tid('deleted-notice'), { state: 'hidden' });
+      await reloadReady(b);
+      assert.deepEqual(await idbAll(b, 'issued'), [], 'the orphan record is still stored');
+      await expectTombstone(b, id);
+      assert.equal(await b.isVisible(tid('notice')), false, `nothing was written late, so nothing is reported: ${await noticeText(b)}`);
+      assert.deepEqual(fresh.problems, []);
+    } finally {
+      await fresh.context.close();
+    }
+  } },
+  { name: 'H5 step and tolerance inputs show the value as the sheet prints it: 0.125 in is "0.32" in cm (stored 0.3175 untouched) and "0.125" in inches; a step of 1 cm shows "1.0"', async fn(ctx) {
+    const { open, context, problems } = await freshContext(ctx);
+    try {
+      const page = await open();
+      await importPack(page, packWith({ name: 'Step Jacket', sizes: ['S', 'M', 'L'], rows: 1 }));
+      await waitSaved(page);
+      await expectValue(page, 'step-A-M', '1.0');
+      await expectValue(page, 'tol-A', '1.0');
+      await page.click(tid('unit-toggle'));
+      await expectValue(page, 'step-A-L', '0.394');
+      await expectValue(page, 'tol-A', '0.394');
+      await page.fill(tid('step-A-M'), '0.125');
+      await page.fill(tid('tol-A'), '0.125');
+      await waitSaved(page);
+      const stored = async () => {
+        const row = JSON.parse((await downloadText(page, 'export-pack')).text).pack.rows[0];
+        return [row.steps.M, row.steps.L, row.tol];
+      };
+      assert.deepEqual(await stored(), [0.3175, 1, '0.3175']);
+      await page.click(tid('unit-toggle'));
+      await expectValue(page, 'step-A-M', '0.32');
+      await expectValue(page, 'tol-A', '0.32');
+      await expectValue(page, 'step-A-L', '1.0');
+      await page.click(tid('unit-toggle'));
+      await expectValue(page, 'step-A-M', '0.125');
+      await expectValue(page, 'tol-A', '0.125');
+      await page.click(tid('unit-toggle'));
+      await waitSaved(page);
+      // showing a value never changes it: only typing into the input does
+      assert.deepEqual(await stored(), [0.3175, 1, '0.3175']);
+      await reloadReady(page);
+      await expectValue(page, 'step-A-M', '0.32');
+      await page.fill(tid('step-A-M'), '0.32');
+      await page.fill(tid('tol-A'), '0.5');
+      await waitSaved(page);
+      assert.deepEqual(await stored(), [0.32, 1, '0.5']);
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } },
+  { name: 'H6 an issued order whose colourway has no units and a frozen price of 0 that was never typed prints a dash for its unit price and amount; a 0 that was typed still prints "0.00"', async fn(ctx) {
+    const { open, context, problems } = await freshContext(ctx);
+    try {
+      const page = await open();
+      const pack = packWith({ name: 'Old Order Jacket', sizes: ['S', 'M', 'L'], rows: 1 });
+      pack.colourways = [{ id: uid(), name: 'Black', colours: [] }, { id: uid(), name: 'Red', colours: [] }, { id: uid(), name: 'Blue', colours: [] }];
+      const [black, red, blue] = pack.colourways.map((cw) => cw.id);
+      const draft = newPO(pack, 'PO-OLD-01');
+      draft.qty[black] = { M: '20' };
+      draft.price[black] = '12.5';
+      draft.price[blue] = '0'; // typed, with no quantities
+      const issued = issuePO(draft, pack);
+      issued.snapshot.price[red] = 0; // as the earlier version froze a price that was never typed
+      assert.equal(issued.snapshot.price[blue], 0);
+      pack.pos = [issued];
+      await importPack(page, pack);
+      await waitText(page, 'po-status', 'Issued');
+      await waitPo(page, 'USD 250.00');
+      assert.deepEqual(await moneyCells(page), [['12.50', 'USD 250.00'], ['—', '—'], ['0.00', 'USD 0.00']]);
+      await waitSaved(page);
+      await reloadReady(page);
+      await waitPo(page, 'USD 250.00');
+      assert.deepEqual(await moneyCells(page), [['12.50', 'USD 250.00'], ['—', '—'], ['0.00', 'USD 0.00']]);
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } },
+);
+
 checks.push({ name: 'no console or page errors during the run', async fn({ errors }) {
   assert.deepEqual(errors, []);
 } });

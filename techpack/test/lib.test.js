@@ -10,7 +10,7 @@ import {
 import { parseNum, gradeRow, gradeIssues } from '../public/lib/grading.js';
 import { toInches, toCm, fmt } from '../public/lib/units.js';
 import { measurementsCsv } from '../public/lib/csv.js';
-import { newPO, poTotals, issuePO, poView, parseQty, parseMoney, fmtUnitPrice, mergeIssued, issuedOrders, draftUnits, zeroPriced, duplicatePO, sharedIssuedNumber, draftPrices } from '../public/lib/po.js';
+import { newPO, poTotals, issuePO, poView, parseQty, parseMoney, fmtUnitPrice, mergeIssued, issuedOrders, draftUnits, zeroPriced, duplicatePO, sharedIssuedNumber, draftPrices, zeroNeverTyped } from '../public/lib/po.js';
 import { mapLines, remapMarkers } from '../public/lib/markers.js';
 import { hexToLab, deltaE, dominantColours, nearestRef } from '../public/lib/colour.js';
 import { COLOUR_REF } from '../public/lib/colour-ref.js';
@@ -1165,6 +1165,25 @@ test('G2 "Duplicate as new draft" copies only prices that were typed; the copy c
   // an order frozen by the earlier version holds 0 where nothing was typed: that 0 is not copied
   const old = JSON.parse(JSON.stringify(issued)); old.snapshot.price.red = 0;
   assert.deepEqual(duplicatePO(old, p, 'PO-5').price, { blk: 12.5 });
+});
+test('H6 zeroNeverTyped: only an issued order\'s frozen 0 whose own price field is empty; a typed 0, a null, a real price and a draft are not', () => {
+  const p = twoColourways();
+  const d = newPO(p, 'PO-1'); d.qty = { blk: { M: '100' } }; d.price = { blk: '12.5' };
+  const issued = issuePO(d, p);
+  assert.equal(zeroNeverTyped(issued, 'red'), false, 'a missing price frozen as null');
+  assert.equal(zeroNeverTyped(issued, 'blk'), false, 'a real price');
+  const old = JSON.parse(JSON.stringify(issued)); old.snapshot.price.red = 0;
+  assert.equal(zeroNeverTyped(old, 'red'), true, 'frozen as 0 by the earlier version, never typed');
+  assert.equal(zeroNeverTyped(old, 'blk'), false);
+  assert.equal(zeroNeverTyped(old, 'nobody'), false);
+  const typed = JSON.parse(JSON.stringify(old)); typed.price.red = '0';
+  assert.equal(zeroNeverTyped(typed, 'red'), false, 'a 0 that was typed');
+  const draft = newPO(p, 'PO-2'); draft.price = { red: 0 };
+  assert.equal(zeroNeverTyped(draft, 'red'), false, 'a draft');
+  assert.equal(zeroNeverTyped(null, 'red'), false);
+  // it is the test duplicatePO uses
+  assert.ok(!Object.hasOwn(duplicatePO(old, p, 'PO-3').price, 'red'));
+  assert.equal(duplicatePO(typed, p, 'PO-4').price.red, 0);
 });
 test('G2 a typed price of exactly 0 with quantities is reported by zeroPriced, frozen as 0 and copied as typed', () => {
   const p = twoColourways(); p.colourways.push({ id: 'x', name: ' ', colours: [] });

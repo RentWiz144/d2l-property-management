@@ -236,6 +236,15 @@ export function zeroPriced(po, pack) {
 }
 
 /**
+ * Whether an issued order's frozen price of 0 for a colourway was never typed. Orders issued
+ * before missing prices were kept as missing froze them as 0: such a 0 was never typed if the
+ * order's own price field for that colourway is empty. False for a draft and for any other price.
+ */
+export function zeroNeverTyped(po, colourwayId) {
+  return isIssued(po) && own(po.snapshot.price, colourwayId) === 0 && isObj(po.price) && isBlank(own(po.price, colourwayId));
+}
+
+/**
  * A new draft with the quantities, prices and terms of an existing order (for an issued order:
  * the frozen ones). Only prices that were really typed are copied: a colourway that had no
  * price stays without one, it never becomes 0.
@@ -249,9 +258,7 @@ export function duplicatePO(from, pack, number) {
   for (const id of Object.keys(shown.price)) {
     const p = shown.price[id];
     if (isBlank(p)) continue;
-    // Orders issued before missing prices were kept as missing froze them as 0: such a 0 was
-    // never typed if the order's own price field for that colourway is empty.
-    if (isIssued(from) && p === 0 && isObj(from.price) && isBlank(own(from.price, id))) continue;
+    if (zeroNeverTyped(from, id)) continue;
     copy.price[id] = p;
   }
   return copy;

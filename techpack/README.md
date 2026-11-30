@@ -88,6 +88,10 @@ Until you have chosen, **Reset** and **Delete** are switched off in that tab.
 If you delete a pack in one tab, the other tab closes it and says so.
 If the other tab has changes to it that were not saved yet, it asks instead: **Save it again as a copy** (a new pack) or **Discard**.
 A deleted pack is never stored again under its old identity. If you import its exported file later, it comes back as a new pack.
+**Reset** counts as deleting the pack and starting a new, empty one. Another tab that still has the old pack open reacts as it does to a delete, and a file exported before the reset comes back as a new pack.
+If a tab was closed while it still showed a pack that had been deleted elsewhere, its last changes are not kept; the next time the page opens it says so once.
+
+If two tabs issue the same order, the first one counts. The second tab says the order was already issued and shows that issued version.
 
 If a save fails (for example the browser's storage is full), the page says so and keeps trying. Use **Export pack** in the meantime.
 

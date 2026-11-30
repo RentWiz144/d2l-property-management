@@ -4,8 +4,11 @@
 //   "issued"  one record per issued purchase order, keyed `${packId}:${poId}`. A record is
 //             written once, when the order is issued (or first arrives in an imported file),
 //             and never again: no pack save, page-close write or import changes one. Only
-//             resetting or deleting its pack removes it. Whatever a pack record says, these
-//             are the issued orders: they are laid over the pack when it is read or written;
+//             deleting its pack removes it (resetting a pack deletes it and starts a new one
+//             under a new id). Whatever a pack record says, these are the issued orders: they
+//             are laid over the pack when it is read or written. An order a pack record marks
+//             as issued that has no record here (the record was lost) is given one again from
+//             the pack's own copy when the pack is read or saved, unless the pack is deleted;
 //   "meta"    the current pack id, packs set aside ("aside:<id>") and the mark a deleted
 //             pack leaves behind ("deleted:<id>"), so that no tab stores it again.
 
@@ -33,6 +36,13 @@ const issuedKey = (packId, poId) => `${packId}:${poId}`;
 const tombKey = (id) => `deleted:${id}`;
 const issuedRecord = (packId, po) => ({ packId, poId: po.id, po });
 const posOf = (records, packId) => (records || []).filter((r) => r && r.packId === packId && r.po && typeof r.po === 'object').map((r) => r.po);
+/** The orders a pack (or stored record) marks as issued that are not among `have`: they have lost their record. */
+const lostIn = (raw, have) => {
+  const ids = new Set((have || []).map((po) => po?.id));
+  return issuedIn(raw).filter((po) => typeof po.id === 'string' && !ids.has(po.id));
+};
+const tombValue = (id) => ({ id, at: new Date().toISOString() });
+const rangeOf = (id) => IDBKeyRange.bound(`${id}:`, `${id}:\uffff`);
 
 /** This tab now shows this stored record: later writes are checked against its save counter. */
 export function seen(raw) {
@@ -139,48 +149,107 @@ function useMemory() {
   memory = { packs: new Map(), currentId: null, issued: new Map(), deleted: new Set() };
 }
 const memoryIssued = (packId) => posOf([...memory.issued.values()], packId);
+function memoryDelete(id) {
+  memory.packs.delete(id);
+  memory.deleted.add(id);
+  for (const [key, r] of [...memory.issued]) if (r.packId === id) memory.issued.delete(key);
+}
 
 /**
- * -> {packs, currentId, issued}: every stored record exactly as stored, unchecked (the caller
- * opens each one on its own, so one damaged record cannot take the others with it), and the
- * issued purchase orders by pack id (a Map: pack id -> [order]) to lay over them.
- * A record left behind under the id of a deleted pack is not given out; it is removed.
+ * Inside a write: give each of these issued orders its record, unless it has one (that one
+ * stays exactly as it is). out.added / out.existing collect the order ids either way.
+ */
+function addRecords(store, packId, list, out = { added: [], existing: [] }) {
+  for (const po of list) {
+    const add = store.add(issuedRecord(packId, po), issuedKey(packId, po.id));
+    add.onsuccess = () => out.added.push(po.id);
+    // Already there: that record stays, and the rest of the write goes on.
+    add.onerror = (e) => { if (add.error?.name === 'ConstraintError') { e.preventDefault(); e.stopPropagation(); out.existing.push(po.id); } };
+  }
+  return out;
+}
+
+/**
+ * -> {packs, currentId, issued, late}: every stored record exactly as stored, unchecked (the
+ * caller opens each one on its own, so one damaged record cannot take the others with it), and
+ * the issued purchase orders by pack id (a Map: pack id -> [order]) to lay over them.
+ * What a deleted pack left behind is not given out; it is removed: a record written under its
+ * id afterwards (by a tab that was closing and had not heard; `late` counts those) and issued
+ * orders still kept for it. An order a pack marks as issued that has lost its record in the
+ * issued store gets one again, from the pack's own copy; never for a deleted pack.
  */
 export async function loadState() {
   let packs = [];
   let currentId = null;
+  let late = 0;
   const issued = new Map();
   try {
     const read = await tx([PACKS, META, ISSUED], 'readonly', (t) => Promise.all([
       asPromise(t.objectStore(PACKS).getAll()),
       asPromise(t.objectStore(META).get('currentId')),
       asPromise(t.objectStore(ISSUED).getAll()),
+      asPromise(t.objectStore(ISSUED).getAllKeys()),
       asPromise(t.objectStore(META).getAllKeys(DELETED_KEYS())),
     ]));
-    const [all, current, records, gone] = await read;
+    const [all, current, records, keys, gone] = await read;
     currentId = current;
     for (const key of gone || []) tombstoned.add(String(key).slice('deleted:'.length));
     const stale = (all || []).filter((raw) => raw && tombstoned.has(raw.id));
     packs = (all || []).filter((raw) => !stale.includes(raw));
-    if (stale.length) tx([PACKS], 'readwrite', (t) => { for (const raw of stale) t.objectStore(PACKS).delete(raw.id); }).catch(() => {});
-    for (const r of records || []) {
-      if (!r || typeof r.packId !== 'string' || !r.po || typeof r.po !== 'object') continue;
+    late = stale.length;
+    const orphans = [];
+    (records || []).forEach((r, i) => {
+      if (!r || typeof r.packId !== 'string' || !r.po || typeof r.po !== 'object') return;
+      if (tombstoned.has(r.packId)) { orphans.push(keys[i]); return; }
       if (!issued.has(r.packId)) issued.set(r.packId, []);
       issued.get(r.packId).push(r.po);
+    });
+    const lost = packs.filter((raw) => raw && typeof raw.id === 'string').map((raw) => [raw.id, lostIn(raw, issued.get(raw.id))]).filter(([, list]) => list.length);
+    if (stale.length || orphans.length || lost.length) {
+      const healed = [];
+      await tx([PACKS, META, ISSUED], 'readwrite', (t) => {
+        const store = t.objectStore(ISSUED);
+        for (const raw of stale) t.objectStore(PACKS).delete(raw.id);
+        for (const key of orphans) store.delete(key);
+        for (const [id, list] of lost) {
+          // Checked again inside the write: a pack deleted since the read gets nothing.
+          const tomb = t.objectStore(META).get(tombKey(id));
+          tomb.onsuccess = () => {
+            if (tomb.result !== undefined) return;
+            for (const po of list) {
+              const add = store.add(issuedRecord(id, po), issuedKey(id, po.id));
+              add.onsuccess = () => healed.push([id, po]);
+              add.onerror = (e) => {
+                if (add.error?.name !== 'ConstraintError') return;
+                e.preventDefault(); e.stopPropagation();
+                // Another tab gave it its record in the meantime: that one counts.
+                const get = store.get(issuedKey(id, po.id));
+                get.onsuccess = () => { if (get.result?.po && typeof get.result.po === 'object') healed.push([id, get.result.po]); };
+              };
+            }
+          };
+        }
+      }, { commit: false }).then(() => {
+        for (const [id, po] of healed) {
+          if (!issued.has(id)) issued.set(id, []);
+          issued.get(id).push(po);
+        }
+      }, () => { /* storage refuses writes: the packs still open, and the next load tries again */ });
     }
     for (const raw of packs) seen(raw);
   } catch {
     useMemory();
   }
-  return { packs, currentId, issued };
+  return { packs, currentId, issued, late };
 }
 
 /**
  * One pack as storage has it now -> {raw, issued, deleted}: the stored record (or null), its
- * issued orders from their own store, and whether the pack has been deleted.
+ * issued orders from their own store, and whether the pack has been deleted. An order the
+ * record marks as issued that has lost its record there is given one again first.
  * Call seen() with the record if the tab takes it over.
  */
-export async function loadPack(id) {
+export async function loadPack(id, { heal = true } = {}) {
   if (memory) return { raw: memory.packs.get(id) ?? null, issued: memoryIssued(id), deleted: memory.deleted.has(id) };
   const read = await tx([PACKS, ISSUED, META], 'readonly', (t) => Promise.all([
     asPromise(t.objectStore(PACKS).get(id)),
@@ -189,6 +258,13 @@ export async function loadPack(id) {
   ]));
   const [raw, records, tomb] = await read;
   if (tomb !== undefined) markDeleted(id);
+  else if (heal && raw) {
+    const lost = lostIn(raw, posOf(records, id));
+    if (lost.length) {
+      await addIssued(id, lost).catch(() => {});
+      return loadPack(id, { heal: false });
+    }
+  }
   return { raw: tomb !== undefined ? null : raw ?? null, issued: posOf(records, id), deleted: tomb !== undefined };
 }
 
@@ -196,23 +272,33 @@ export async function loadPack(id) {
  * Keep issued purchase orders: one record each in the "issued" store. An order that already
  * has a record there (same pack id and order id) is left exactly as it is; nothing is ever
  * overwritten. Called at the moment an order is issued, and for the issued orders of an
- * imported file. Rejects when storage refuses the write.
+ * imported file. Nothing is kept for a pack that has been deleted.
+ * -> {deleted, added, existing}: whether the pack is deleted (then nothing was written), the
+ *    ids of the orders that got their record now, and of those that already had one.
+ * Rejects when storage refuses the write.
  */
 export async function addIssued(packId, orders) {
   const list = (Array.isArray(orders) ? orders : []).filter((po) => po && typeof po === 'object' && typeof po.id === 'string');
-  if (!list.length) return;
+  const out = { deleted: false, added: [], existing: [] };
+  if (!list.length) return out;
   if (memory) {
-    for (const po of list) if (!memory.issued.has(issuedKey(packId, po.id))) memory.issued.set(issuedKey(packId, po.id), issuedRecord(packId, JSON.parse(JSON.stringify(po))));
-    return;
-  }
-  await tx([ISSUED], 'readwrite', (t) => {
-    const store = t.objectStore(ISSUED);
+    if (memory.deleted.has(packId)) { out.deleted = true; return out; }
     for (const po of list) {
-      const add = store.add(issuedRecord(packId, po), issuedKey(packId, po.id));
-      // Already there: that record stays, and the rest of the write goes on.
-      add.onerror = (e) => { if (add.error?.name === 'ConstraintError') { e.preventDefault(); e.stopPropagation(); } };
+      if (memory.issued.has(issuedKey(packId, po.id))) { out.existing.push(po.id); continue; }
+      memory.issued.set(issuedKey(packId, po.id), issuedRecord(packId, JSON.parse(JSON.stringify(po))));
+      out.added.push(po.id);
     }
+    return out;
+  }
+  await tx([ISSUED, META], 'readwrite', (t) => {
+    const tomb = t.objectStore(META).get(tombKey(packId));
+    tomb.onsuccess = () => {
+      if (tomb.result !== undefined) { out.deleted = true; return; }
+      addRecords(t.objectStore(ISSUED), packId, list, out);
+    };
   }, { commit: false });
+  if (out.deleted) markDeleted(packId);
+  return out;
 }
 
 /**
@@ -243,7 +329,7 @@ export async function loadAside() {
  * Write packs and the current pack id in one go, without waiting for anything: for the moment
  * the page is being closed or hidden. Nothing can be read at that moment, so the pack is
  * written as the page has it; the issued orders are safe in their own store, which this
- * never writes, and are laid over the pack again when it is next read. A pack this tab knows
+ * never adds to, and are laid over the pack again when it is next read. A pack this tab knows
  * to be deleted is not written. `entries` as for savePacks.
  * -> the ids being written (a Set), or false if the write could not even be started;
  *    onDone(ok, results) follows.
@@ -251,17 +337,22 @@ export async function loadAside() {
 export function writeNow(entries, currentId, onDone = () => {}) {
   if (memory) {
     const ids = new Set();
-    for (const { pack } of entries) { if (memory.deleted.has(pack.id)) continue; memory.packs.set(pack.id, pack); ids.add(pack.id); }
+    for (const { pack, retire } of entries) {
+      if (memory.deleted.has(pack.id)) continue;
+      for (const old of retire || []) memoryDelete(old);
+      memory.packs.set(pack.id, pack);
+      ids.add(pack.id);
+    }
     if (currentId) memory.currentId = currentId;
     onDone(true, entries.filter(({ pack }) => ids.has(pack.id)).map(({ pack }) => ({ id: pack.id, status: 'saved', merged: false })));
     return ids;
   }
   if (!liveDb) return false;
-  // A reset pack's issued orders go with it. Without reading, that can only be done by key
-  // range, which is exact as long as no other pack's id starts with "<this id>:"; if one
-  // does, the pack is left to the checked write.
+  // A pack that is retired (see savePacks) loses its issued orders. Without reading, that can
+  // only be done by key range, which is exact as long as no other pack's id starts with
+  // "<its id>:"; if one does, the entry is left to the checked write.
   const ranged = (id) => ![...known.keys()].some((other) => other !== id && String(other).startsWith(`${id}:`));
-  const take = entries.filter((e) => !tombstoned.has(e.pack.id) && (!e.replace || ranged(e.pack.id)));
+  const take = entries.filter((e) => !tombstoned.has(e.pack.id) && (e.retire || []).every(ranged));
   let t = null;
   let gaveUp = false;
   try {
@@ -272,7 +363,11 @@ export function writeNow(entries, currentId, onDone = () => {}) {
     for (const entry of take) {
       const { id } = entry.pack;
       const seq = nextSeq(id);
-      if (entry.replace) t.objectStore(ISSUED).delete(IDBKeyRange.bound(`${id}:`, `${id}:\uffff`));
+      for (const old of entry.retire || []) {
+        t.objectStore(ISSUED).delete(rangeOf(old));
+        t.objectStore(PACKS).delete(old);
+        t.objectStore(META).put(tombValue(old), tombKey(old));
+      }
       t.objectStore(PACKS).put({ ...entry.pack, savedSeq: seq });
       results.push({ id, status: 'saved', seq, merged: false });
     }
@@ -287,7 +382,7 @@ export function writeNow(entries, currentId, onDone = () => {}) {
 }
 
 /**
- * Store packs in one write. entries: [{pack, force, replace}].
+ * Store packs in one write. entries: [{pack, force, retire, current}].
  *
  * Each pack is checked against what is in storage, inside the same transaction as the write:
  * - a pack that has been deleted (it left its mark in storage) is NOT written: {id, status: "deleted"};
@@ -296,19 +391,26 @@ export function writeNow(entries, currentId, onDone = () => {}) {
  *   unless `force` is set;
  * - the pack's issued purchase orders, which live in their own store, are laid over it: an
  *   issued order is written into the pack exactly as it was issued, and put back if the pack
- *   lacks it. This never writes the issued store. Only `replace` (the pack is being reset)
- *   removes the pack's issued orders from that store, in the same write.
+ *   lacks it. An order the pack marks as issued that has no record in that store (it was
+ *   lost) gets one from the pack's own copy; nothing else is ever written there.
+ * - `retire` (pack ids): the pack takes the place of these, which are deleted in the same
+ *   write exactly as deletePack deletes them (record, issued orders, and the mark that keeps
+ *   any tab from storing them again). This is how a pack is reset. `current` then also
+ *   records the new pack as the open one.
  * -> [{id, status: "saved" | "conflict" | "deleted", seq, merged, issued}] in the order given.
  *    `merged` says the stored record differs from the pack handed in; `issued` are the
  *    issued orders storage holds for it.
  * Rejects when the write itself fails (storage full or switched off); nothing is written then.
  */
 export async function savePacks(entries) {
+  for (const entry of entries) for (const old of entry.retire || []) markDeleted(old);
   if (memory) {
     return entries.map((entry) => {
       const { id } = entry.pack;
       if (memory.deleted.has(id)) return { id, status: 'deleted' };
-      if (entry.replace) for (const [key, r] of [...memory.issued]) if (r.packId === id) memory.issued.delete(key);
+      for (const old of entry.retire || []) memoryDelete(old);
+      if (entry.retire?.length && entry.current) memory.currentId = id;
+      for (const po of lostIn(entry.pack, memoryIssued(id))) memory.issued.set(issuedKey(id, po.id), issuedRecord(id, po));
       const issued = memoryIssued(id);
       const merged = mergeIssued(entry.pack, issued);
       memory.packs.set(id, merged.pack);
@@ -323,6 +425,7 @@ export async function savePacks(entries) {
     const store = t.objectStore(PACKS);
     const issuedStore = t.objectStore(ISSUED);
     const meta = t.objectStore(META);
+    const mine = issuedStore.index(BY_PACK);
     let left = entries.length;
     const done = () => {
       left -= 1;
@@ -332,31 +435,45 @@ export async function savePacks(entries) {
     const step = (fn) => () => { try { fn(); } catch { try { t.abort(); } catch { /* already over */ } } };
     entries.forEach((entry, i) => {
       const { id } = entry.pack;
-      const tomb = meta.get(tombKey(id));
-      tomb.onsuccess = step(() => {
-        if (tomb.result !== undefined) { results[i] = { id, status: 'deleted' }; done(); return; }
-        const get = store.get(id);
-        get.onsuccess = step(() => {
-          const stored = get.result;
-          if (!entry.force && seqOf(stored) > (known.get(id) ?? 0)) { results[i] = { id, status: 'conflict' }; done(); return; }
-          const seq = Math.max(reserved[i], seqOf(stored) + 1);
-          const write = (issued) => {
-            const merged = mergeIssued(entry.pack, issued);
-            handedOut.set(id, Math.max(handedOut.get(id) ?? 0, seq));
-            store.put({ ...merged.pack, savedSeq: seq });
-            results[i] = { id, status: 'saved', seq, merged: merged.changed, issued };
-            done();
-          };
-          const mine = issuedStore.index(BY_PACK);
-          if (entry.replace) {
-            const keys = mine.getAllKeys(id);
-            keys.onsuccess = step(() => { for (const key of keys.result || []) issuedStore.delete(key); write([]); });
-          } else {
+      const put = () => {
+        const tomb = meta.get(tombKey(id));
+        tomb.onsuccess = step(() => {
+          if (tomb.result !== undefined) { results[i] = { id, status: 'deleted' }; done(); return; }
+          const get = store.get(id);
+          get.onsuccess = step(() => {
+            const stored = get.result;
+            if (!entry.force && seqOf(stored) > (known.get(id) ?? 0)) { results[i] = { id, status: 'conflict' }; done(); return; }
+            const seq = Math.max(reserved[i], seqOf(stored) + 1);
             const all = mine.getAll(id);
-            all.onsuccess = step(() => write(posOf(all.result, id)));
-          }
+            all.onsuccess = step(() => {
+              const kept = posOf(all.result, id);
+              const lost = lostIn(entry.pack, kept);
+              if (lost.length) addRecords(issuedStore, id, lost);
+              const issued = lost.length ? [...kept, ...lost] : kept;
+              const merged = mergeIssued(entry.pack, issued);
+              handedOut.set(id, Math.max(handedOut.get(id) ?? 0, seq));
+              store.put({ ...merged.pack, savedSeq: seq });
+              if (entry.retire?.length && entry.current) meta.put(id, 'currentId');
+              results[i] = { id, status: 'saved', seq, merged: merged.changed, issued };
+              done();
+            });
+          });
         });
-      });
+      };
+      // The packs this one replaces go first, one after the other, then the pack is written.
+      const olds = [...(entry.retire || [])];
+      const retire = () => {
+        const old = olds.shift();
+        if (old === undefined) { put(); return; }
+        const keys = mine.getAllKeys(old);
+        keys.onsuccess = step(() => {
+          for (const key of keys.result || []) issuedStore.delete(key);
+          store.delete(old);
+          meta.put(tombValue(old), tombKey(old));
+          retire();
+        });
+      };
+      retire();
     });
   }, { commit: false });
   settle(results);
@@ -370,15 +487,10 @@ export async function savePacks(entries) {
  */
 export async function deletePack(id) {
   markDeleted(id);
-  if (memory) {
-    memory.packs.delete(id);
-    memory.deleted.add(id);
-    for (const [key, r] of [...memory.issued]) if (r.packId === id) memory.issued.delete(key);
-    return;
-  }
+  if (memory) { memoryDelete(id); return; }
   await tx([PACKS, ISSUED, META], 'readwrite', (t) => {
     t.objectStore(PACKS).delete(id);
-    t.objectStore(META).put({ id, at: new Date().toISOString() }, tombKey(id));
+    t.objectStore(META).put(tombValue(id), tombKey(id));
     const issuedStore = t.objectStore(ISSUED);
     const keys = issuedStore.index(BY_PACK).getAllKeys(id);
     keys.onsuccess = () => { for (const key of keys.result || []) issuedStore.delete(key); };

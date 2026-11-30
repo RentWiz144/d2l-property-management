@@ -2,7 +2,7 @@
 // A draft order reads its style, sizes and colourways from the pack; an issued order shows
 // only what was frozen when it was issued (see ../lib/po.js).
 import { h, fill, str } from './dom.js';
-import { newPO, poTotals, issuePO, poView, parseQty, parseMoney, fmtUnitPrice, zeroPriced, duplicatePO } from '../lib/po.js';
+import { newPO, poTotals, issuePO, poView, parseQty, parseMoney, fmtUnitPrice, zeroPriced, duplicatePO, zeroNeverTyped } from '../lib/po.js';
 import { field, button } from './form-kit.js';
 import { SECTIONS } from './form.js';
 import { SHEET_BUILDERS, sheet, hbTable, flowSheets, text } from './preview.js';
@@ -325,7 +325,9 @@ function poSheets(pack) {
   };
   // A colourway with no price is printed with a dash, never as 0.
   const NONE = '\u2014';
-  const unpriced = (cw) => text(own(view.price, cw.id)).trim() === '';
+  // So is a row with no units whose frozen 0 was never typed (an order issued before a missing price was kept as missing).
+  const unpriced = (cw) => text(own(view.price, cw.id)).trim() === ''
+    || ((totals.byColourway[cw.id]?.units ?? 0) === 0 && zeroNeverTyped(po, cw.id));
   const priceText = (cw) => {
     if (unpriced(cw)) return NONE;
     const typed = own(view.price, cw.id);

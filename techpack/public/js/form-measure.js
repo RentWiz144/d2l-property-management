@@ -3,7 +3,7 @@
 import { h } from './dom.js';
 import { packSizes, pickBaseSize, newRow, reletter, letterFor, starterRows } from '../lib/pack.js';
 import { gradeRow, gradeIssues, parseNum } from '../lib/grading.js';
-import { field, selectField, button, check, slot, aiButton, showLen, showCell, readLen } from './form-kit.js';
+import { field, selectField, button, check, slot, aiButton, showCell, readLen } from './form-kit.js';
 import { syncLines } from './overlay.js';
 import { openFinder } from './finder.js';
 import { aiHome } from './ai.js';
@@ -45,7 +45,8 @@ function rowCard(app, row, sizes, base) {
           h('span', null, 'step'),
           h('input', {
             class: 'input', type: 'text', inputmode: 'decimal', autocomplete: 'off', testid: `step-${L}-${size}`,
-            value: showLen(row.steps?.[size], unit), 'aria-label': `${row.name || `Row ${L}`}, step from size ${before} to size ${size}, ${unit}`,
+            value: showCell(row.steps?.[size], unit), 'aria-label': `${row.name || `Row ${L}`}, step from size ${before} to size ${size}, ${unit}`,
+            // Shown as the sheet prints it (see showCell); the stored step changes only when it is typed into.
             onInput: (e) => {
               const n = parseNum(readLen(e.target.value, unit));
               edit((r) => { if (n === null) delete r.steps[size]; else r.steps[size] = Math.abs(n); });
@@ -63,7 +64,7 @@ function rowCard(app, row, sizes, base) {
     h('div', { class: 'pom-head' },
       h('span', { class: 'pom-letter', 'aria-hidden': 'true' }, L),
       field(`Point of measure ${L}`, { testid: `row-${L}-name`, value: row.name, class: 'pom-name', onInput: (v) => edit((r) => { r.name = v; }) }),
-      field(`Tol +/- (${unit})`, { testid: `tol-${L}`, value: showLen(row.tol, unit), inputmode: 'decimal', class: 'pom-tol', attrs: { 'aria-label': `Tol +/- (${unit}), row ${L}` }, onInput: (v) => edit((r) => { r.tol = readLen(v, unit); }) })),
+      field(`Tol +/- (${unit})`, { testid: `tol-${L}`, value: showCell(row.tol, unit), inputmode: 'decimal', class: 'pom-tol', attrs: { 'aria-label': `Tol +/- (${unit}), row ${L}` }, onInput: (v) => edit((r) => { r.tol = readLen(v, unit); }) })),
     h('div', { class: 'cells' }, sizes.map(cell)),
     issues.length ? h('p', { class: 'hint pom-issues', testid: `issues-${L}` }, `Grading leaves cells empty: ${[...new Set(issues)].join('; ')}.`) : null,
     h('div', { class: 'pom-actions' },
