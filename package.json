@@ -11,7 +11,9 @@
     "authority": "node index.js --preset authority",
     "faith": "node index.js --preset faith",
     "pressure": "node index.js --preset pressure",
-    "discipline": "node index.js --preset discipline"
+    "discipline": "node index.js --preset discipline",
+    "techpack": "node techpack/server.js",
+    "techpack:test": "node --test techpack/test/*.test.js && node techpack/test/run-smoke.mjs"
   },
   "keywords": ["scene-generator", "prompt-engine", "ai-image", "modular"],
   "license": "MIT"

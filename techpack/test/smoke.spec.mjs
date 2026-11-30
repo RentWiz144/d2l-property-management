@@ -925,7 +925,11 @@ checks.push(
   { name: 'A6 a measurement typed as 54.25 shows the same text in the CSV and on the printed table', async fn({ page }) {
     await page.fill(tid('cell-A-M'), '54.25');
     await page.fill(tid('tol-A'), '0.75');
-    await page.waitForFunction(() => /54\.\d/.test(document.querySelector('[data-page="pom"] .pom-table tbody tr td.is-base')?.textContent || ''));
+    // both edits have reached the sheet (the preview is redrawn a frame after each)
+    await page.waitForFunction(() => {
+      const tr = document.querySelector('[data-page="pom"] .pom-table tbody tr');
+      return /54\.\d/.test(tr?.querySelector('td.is-base')?.textContent || '') && /^0\.\d+$/.test(tr.children[2].textContent);
+    });
     const sheet = await page.$eval('[data-page="pom"] .pom-table tbody tr', (tr) => ({ value: tr.querySelector('td.is-base').textContent, tol: tr.children[2].textContent }));
     const { text } = await downloadText(page, 'export-csv');
     const lines = text.replace(/^﻿/, '').split('\r\n').map((l) => l.split(','));
@@ -1352,8 +1356,11 @@ checks.push(
   } },
   { name: 'T5 purchase order form on screen and on a phone (screenshots)', async fn({ page, outDir }) {
     await page.evaluate(() => document.activeElement?.blur());
-    await page.locator('[data-section="pos"]').scrollIntoViewIfNeeded();
-    await page.locator('[data-section="pos"]').screenshot({ path: path.join(outDir, 'task5-po-form.png') });
+    // the form column scrolls on its own: bring the order's fields to the top of it, then photograph the column
+    await page.evaluate(() => { const f = document.getElementById('form'); f.scrollTop += document.querySelector('[data-testid="po-facts"]').getBoundingClientRect().top - f.getBoundingClientRect().top - 60; });
+    await page.locator('#form').screenshot({ path: path.join(outDir, 'task5-po-form.png') });
+    await page.evaluate(() => { const f = document.getElementById('form'); f.scrollTop += document.querySelector('[data-testid="po-total-units"]').getBoundingClientRect().bottom - f.getBoundingClientRect().bottom + 220; });
+    await page.locator('#form').screenshot({ path: path.join(outDir, 'task5-po-form-totals.png') });
     await page.setViewportSize({ width: 390, height: 844 });
     try {
       await page.waitForTimeout(250);
@@ -1361,7 +1368,8 @@ checks.push(
       assert.ok(over.sw <= over.vw + 1, `page scrolls sideways with a purchase order: ${over.sw} > ${over.vw}`);
       const qty = await page.locator(tid('po-qty-0-M')).boundingBox();
       assert.ok(qty.height >= 40 && qty.x >= 0 && qty.x + qty.width <= 391, `quantity input ${JSON.stringify(qty)}`);
-      await page.locator('[data-section="pos"]').screenshot({ path: path.join(outDir, 'task5-po-form-phone.png') });
+      await page.locator(tid('po-qty-0-M')).scrollIntoViewIfNeeded();
+      await page.screenshot({ path: path.join(outDir, 'task5-po-form-phone.png') });
     } finally {
       await page.setViewportSize({ width: 1500, height: 1000 });
     }

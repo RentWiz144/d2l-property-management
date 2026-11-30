@@ -1,0 +1,145 @@
+# ChoZen Tech Pack Studio
+
+A page for building a garment tech pack and a purchase order, and printing both as a PDF.
+You fill in a form on the left. The printed pages show on the right as you type.
+
+It runs on your own computer. Your packs are kept in your browser, not on a server.
+
+## What you need
+
+- Node.js version 22 or newer.
+- A modern browser (Chrome, Edge or Safari).
+- Nothing else. There is nothing to install.
+
+## Start it
+
+1. Open a terminal in this repository's top folder.
+2. Run `npm run techpack`.
+3. The terminal prints an address, normally `http://127.0.0.1:4173`. Open it in your browser.
+4. To stop it, press Ctrl+C in the terminal.
+
+If the port is taken, run `node techpack/server.js --port 5000` (any free number).
+
+## Make a pack
+
+1. Fill in **Header**: company, style number, style name, size range, date.
+2. Add the front and back **garment photos**. Pick the garment type.
+3. Add **technical flats**: upload a line drawing, or let the AI draw one (see AI below).
+4. Drag the red lettered lines on the flat to the points each row measures.
+5. In **Measurements**, type the base size, then press **Grade row**.
+6. Fill in materials, construction points, colours, labels and artworks.
+7. Check the pages on the right. They are exactly what prints.
+
+Your work saves itself as you type. It is still there after a reload.
+
+## Print or save as PDF
+
+1. Next to **Print**, choose what to print: tech pack and purchase order, tech pack only, or purchase order only.
+2. Choose the paper with the **Paper** button: A4 or US Letter.
+3. Press **Print / Save as PDF**.
+4. In the browser's print window choose **Landscape**.
+5. Leave **Background graphics** switched off.
+6. To get a PDF, choose **Save as PDF** as the printer.
+
+Long sections continue on extra pages by themselves. Every page carries the header block at the top and bottom.
+
+## Purchase orders
+
+1. Add at least one colourway in **Colours**.
+2. In **Purchase orders**, press **New purchase order**.
+3. Type a quantity for each colourway and size, and a unit price per colourway.
+4. Pick the currency. Amounts print with the currency code, for example `USD 375.00`.
+5. Press **Issue purchase order** when it is agreed.
+
+An issued order is frozen. It keeps the style, sizes, colours, quantities and prices it had on that day.
+If you edit the pack afterwards, the pack moves to the next revision and the issued order does not change.
+To reorder or correct an order, press **Duplicate as new draft**. Drafts can be deleted. Issued orders cannot.
+
+The app never sends anything to a manufacturer. You send the PDF yourself.
+
+## Keep and move your packs
+
+Packs live in the browser you made them in. Another browser or computer will not see them.
+
+1. Press **Export pack** to save the open pack as a `.json` file. Photos are inside it.
+2. On the other computer, press **Import** and choose that file.
+3. Export important packs now and then as a backup. Clearing the browser's data deletes its packs.
+
+**Export measurements CSV** saves the measurement table for a spreadsheet.
+
+If you have the page open in two tabs, a change saved in one shows in the other.
+
+## AI features (optional)
+
+Everything above works with no AI. With AI switched on you also get:
+
+- a flat drawn from a garment photo,
+- garment type, materials, construction points and detail close-ups suggested from the front photo,
+- construction points placed on the photo,
+- the measurement finder, which estimates measurements from a photo of the garment being worn.
+
+Colour detection is not AI. It runs in your browser and sends nothing anywhere.
+
+### Switch AI on
+
+1. Get an API key from kie.ai.
+2. Start the app with the key set:
+   `KIE_API_KEY=your-key npm run techpack`
+3. Reload the page. The AI buttons are now active.
+
+The key stays on the server. It never reaches the browser.
+
+The app talks to two kie.ai addresses: `api.kie.ai` (the AI itself) and `kieai.redpandaai.co` (photo upload).
+The one `KIE_API_KEY` is used for both.
+
+### What AI costs and sends
+
+- Each flat uses paid credits on your kie.ai account. The page tells you the estimate and asks before each one.
+- Photos you use with AI are sent to kie.ai. They are stored temporarily on kie.ai's hosting so its models can read them.
+- The page asks once per session before the first photo is sent.
+- Think before sending photos of people. That is your decision.
+
+### A passcode
+
+`TECHPACK_PASSCODE` is a password for the AI buttons. Set it like the key:
+`KIE_API_KEY=your-key TECHPACK_PASSCODE=your-passcode npm run techpack`
+
+- On your own computer it is optional.
+- Anywhere other people can reach the app, AI refuses to run until a passcode is set. This protects your credits.
+
+## What is an estimate
+
+Treat these as a first draft and check each one before it goes to a factory:
+
+- **AI flats.** A drawing can add or miss a seam or pocket. Printed AI flats are marked "AI drawing (estimate)".
+- **AI materials, construction points and details.** They are added under a line that says they are AI estimates.
+- **Measurement finder numbers.** They are worked out from a photo. Confirm them with a pattern maker.
+- **Grade steps.** The starter steps are starting points. Your pattern maker's grade rule replaces them.
+- **Colour codes.** They are approximate matches of screen colour against ChoZen's own short list. No licensed colour library is included. Confirm every colour against a physical swatch before production.
+
+## Putting it online (owner's decision)
+
+The app is built so it can be hosted on Vercel. Do this only when the owner has decided to.
+
+1. Create a Vercel project from this repository.
+2. Set the project's **Root Directory** to `techpack`.
+3. Add two environment variables: `KIE_API_KEY` and `TECHPACK_PASSCODE`.
+4. Deploy.
+
+On a hosted copy, AI refuses to run until `TECHPACK_PASSCODE` is set. Always set one: without it anyone with the link could spend your credits.
+Packs still live in each visitor's own browser. Nothing is shared between people.
+
+## Limits
+
+- No accounts and no sharing. One person, one browser.
+- No pattern making or costing beyond quantity × unit price.
+- AI output is an estimate. Colour codes are approximate.
+- Very large packs depend on the browser's storage. If the page says it could not save, export the pack.
+
+## For whoever maintains it
+
+- Run all checks from the repository's top folder: `npm run techpack:test`
+- Unit tests only: `node --test techpack/test/*.test.js`
+- Browser checks only: `node techpack/test/run-smoke.mjs` (needs Playwright; screenshots go to `techpack/test/out/`)
+- No tests call the real AI service.
+- Layout: `public/` is the page, `public/lib/` is shared logic, `api/` holds the server functions and the key handling, `server.js` is the local server.

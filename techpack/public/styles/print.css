@@ -190,4 +190,7 @@ body[data-paper="Letter"] { --page-w: 279.4mm; --page-h: 215.9mm; }
   body[data-print-scope="po"] .sheet-slot[data-kind="pack"] { display: none !important; }
   .sheet-slot { break-after: page; }
   .sheet-slot:last-child { break-after: auto; }
+  /* With the purchase order left out, the last tech pack sheet is the last page: no break after it,
+     or the printer adds a blank page. (Purchase order sheets always come after the tech pack's.) */
+  body[data-print-scope="pack"] .sheet-slot[data-kind="pack"]:not(:has(~ .sheet-slot[data-kind="pack"])) { break-after: auto; }
 }
