@@ -272,7 +272,8 @@ function cleanSnapshot(v) {
     sizes: Array.isArray(v.sizes) ? v.sizes.filter((s) => typeof s === 'string' && s !== '__proto__') : [],
     colourways: cleanColourways(v.colourways),
     qty: qtyMap(v.qty),
-    price: priceMap(v.price),
+    // null is a colourway that was issued without a price (it had no quantities): kept as null
+    price: mapOf(v.price, (p) => (p === null ? null : isScalar(p) ? p : undefined)),
   };
 }
 

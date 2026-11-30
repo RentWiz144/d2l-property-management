@@ -10,7 +10,7 @@ import {
 import { parseNum, gradeRow, gradeIssues } from '../public/lib/grading.js';
 import { toInches, toCm, fmt } from '../public/lib/units.js';
 import { measurementsCsv } from '../public/lib/csv.js';
-import { newPO, poTotals, issuePO, poView, parseQty, parseMoney, fmtUnitPrice, mergeIssued, issuedOrders, draftUnits } from '../public/lib/po.js';
+import { newPO, poTotals, issuePO, poView, parseQty, parseMoney, fmtUnitPrice, mergeIssued, issuedOrders, draftUnits, zeroPriced, duplicatePO, sharedIssuedNumber, draftPrices } from '../public/lib/po.js';
 import { mapLines, remapMarkers } from '../public/lib/markers.js';
 import { hexToLab, deltaE, dominantColours, nearestRef } from '../public/lib/colour.js';
 import { COLOUR_REF } from '../public/lib/colour-ref.js';
@@ -1088,4 +1088,122 @@ test('F15 parsePack keeps the "estimated by AI" flags as true or false, and adds
   assert.equal(flagged.aiMeasurements, true); assert.equal(flagged.measurementsConfirmed, false);
   const odd = parsePack(serializePack({ ...p, aiMeasurements: 'yes', measurementsConfirmed: { toString: 1 } }));
   assert.equal(odd.aiMeasurements, false); assert.equal(odd.measurementsConfirmed, false);
+});
+
+// ---------------------------------------------------------------- review fixes G1 to G7
+
+// What the form stores for a length typed in inches: centimetres to 4 decimals.
+const inToStored = (inches) => Math.round(toCm(inches) * 1e4) / 1e4;
+const asInches = (row, sizes) => sizes.map((s) => fmt(toInches(row.values[s]), 'in'));
+
+test('G1 grading in inches is exact: 20 in with steps 0.125 / 0.125 / 0.25 in gives 20.125, 20.25, 20.50', () => {
+  const sizes = ['M', 'L', 'XL', '2XL'];
+  const row = { values: { M: String(inToStored(20)) }, manual: { M: true }, steps: { L: inToStored(0.125), XL: inToStored(0.125), '2XL': inToStored(0.25) } };
+  const g = gradeRow(row, sizes, 'M');
+  assert.deepEqual(asInches(g, sizes), ['20.00', '20.125', '20.25', '20.50']);
+  assert.deepEqual(g.values, { M: '50.8', L: '51.1175', XL: '51.435', '2XL': '52.07' });
+  assert.deepEqual(gradeIssues(row, sizes, 'M'), []);
+});
+test('G1 grading in inches: 21.375 in with a 1 in step gives 22.375 and 23.375; a 0.375 in step is exact up and down', () => {
+  const sizes = ['S', 'M', 'L', 'XL'];
+  const one = gradeRow({ values: { M: String(inToStored(21.375)) }, manual: { M: true }, steps: { M: inToStored(1), L: inToStored(1), XL: inToStored(1) } }, sizes, 'M');
+  assert.deepEqual(asInches(one, sizes), ['20.375', '21.375', '22.375', '23.375']);
+  const eighths = gradeRow({ values: { M: String(inToStored(20)) }, manual: { M: true }, steps: { M: inToStored(0.375), L: inToStored(0.375), XL: inToStored(0.375) } }, sizes, 'M');
+  assert.deepEqual(asInches(eighths, sizes), ['19.625', '20.00', '20.375', '20.75']);
+  // the CSV prints the same numbers
+  const p = newPack(); p.unit = 'in'; p.header.sizeRange = sizes.join(', '); p.rows = [{ letter: 'A', name: 'CHEST', tol: String(inToStored(0.25)), ...eighths }];
+  assert.equal(measurementsCsv(p).split('\r\n')[1], 'A,CHEST,0.25,19.625,20.00,20.375,20.75');
+});
+test('G1 grading in centimetres is unchanged, and a graded value is stored to at most 4 decimals', () => {
+  const a = gradeRow({ values: { M: '54' }, manual: { M: true }, steps: { L: 2 } }, ['M', 'L'], 'M');
+  assert.equal(a.values.L, '56'); assert.equal(fmt(a.values.L, 'cm'), '56.0');
+  const b = gradeRow({ values: { M: '54.25' }, manual: { M: true }, steps: { L: 1.5 } }, ['M', 'L'], 'M');
+  assert.equal(b.values.L, '55.75'); assert.equal(fmt(b.values.L, 'cm'), '55.75');
+  const c = gradeRow({ values: { M: '0.1' }, manual: { M: true }, steps: { L: 0.2, XL: 1 / 3 } }, ['M', 'L', 'XL'], 'M');
+  assert.deepEqual(c.values, { M: '0.1', L: '0.3', XL: '0.6333' });
+  assert.equal(fmt(c.values.XL, 'cm'), '0.63');
+});
+
+const twoColourways = () => { const p = newPack(); p.header.styleNumber = 'CZ-2';
+  p.colourways = [{ id: 'blk', name: 'Black', colours: [] }, { id: 'red', name: 'Red', colours: [] }]; return p; };
+
+test('G2 a colourway issued with no quantities and no price is frozen with the price null, never 0', () => {
+  const p = twoColourways();
+  const d = newPO(p, 'PO-1'); d.qty = { blk: { M: '100' } }; d.price = { blk: '12.5' };
+  const po = issuePO(d, p);
+  assert.equal(po.snapshot.price.blk, 12.5);
+  assert.equal(po.snapshot.price.red, null);
+  assert.ok(Object.hasOwn(po.snapshot.price, 'red'));
+  assert.equal(poView(po, p).price.red, null);
+  const t = poTotals(po, p);
+  assert.deepEqual([t.units, t.amount, t.byColourway.red.units, t.byColourway.red.amount, t.invalid.length], [100, 1250, 0, 0, 0]);
+  // the null survives being stored in a pack file and read back
+  p.pos = [po];
+  const back = parsePack(serializePack(p));
+  assert.equal(back.pos[0].snapshot.price.red, null);
+  assert.deepEqual(back.pos[0], po);
+  assert.equal(mergeIssued(back, [po]).changed, false);
+});
+test('G2 "Duplicate as new draft" copies only prices that were typed; the copy cannot be issued with quantities and no price', () => {
+  const p = twoColourways();
+  const d = newPO(p, 'PO-1'); d.qty = { blk: { M: '100' } }; d.price = { blk: '12.5' }; d.manufacturer = 'Northside';
+  const issued = issuePO(d, p); p.pos = [issued];
+  const copy = duplicatePO(issued, p, 'PO-2');
+  assert.equal(copy.status, 'draft'); assert.equal(copy.number, 'PO-2'); assert.equal(copy.manufacturer, 'Northside'); assert.notEqual(copy.id, issued.id);
+  assert.deepEqual(copy.price, { blk: 12.5 });
+  assert.ok(!Object.hasOwn(copy.price, 'red'));
+  assert.deepEqual(copy.qty.blk, issued.snapshot.qty.blk);
+  copy.qty.red = { M: '500' };
+  assert.throws(() => issuePO(copy, p), { message: 'Enter a unit price for every colourway that has quantities first.' });
+  copy.price.red = '9';
+  assert.equal(issuePO(copy, p).snapshot.price.red, 9);
+  // a draft is copied the same way: a blank price stays blank, the copy shares nothing with the original
+  const draft = newPO(p, 'PO-3'); draft.qty = { red: { L: '5' } }; draft.price = { blk: ' ', red: '7' };
+  const again = duplicatePO(draft, p, 'PO-4');
+  assert.deepEqual(again.price, { red: '7' });
+  again.qty.red.L = '6'; assert.equal(draft.qty.red.L, '5');
+  // an order frozen by the earlier version holds 0 where nothing was typed: that 0 is not copied
+  const old = JSON.parse(JSON.stringify(issued)); old.snapshot.price.red = 0;
+  assert.deepEqual(duplicatePO(old, p, 'PO-5').price, { blk: 12.5 });
+});
+test('G2 a typed price of exactly 0 with quantities is reported by zeroPriced, frozen as 0 and copied as typed', () => {
+  const p = twoColourways(); p.colourways.push({ id: 'x', name: ' ', colours: [] });
+  const d = newPO(p, 'PO-1'); d.qty = { blk: { M: '10' }, red: { M: '5' }, x: { L: '1' } }; d.price = { blk: '12.5', red: '0', x: 0 };
+  assert.deepEqual(zeroPriced(d, p), ['Red', 'Colourway 3']);
+  const po = issuePO(d, p);
+  assert.equal(po.snapshot.price.red, 0);
+  assert.equal(fmtUnitPrice(po.snapshot.price.red), '0.00');
+  assert.deepEqual(zeroPriced(po, p), [], 'an issued order is not asked about again');
+  assert.equal(duplicatePO(po, p, 'PO-2').price.red, 0);
+  // 0 with no quantities, a missing price and an unreadable one are not "a price of 0"
+  const e = newPO(p, 'PO-3'); e.qty = { blk: { M: '10' }, x: { M: 'abc' } }; e.price = { red: '0', x: '0' };
+  assert.deepEqual(zeroPriced(e, p), []);
+  assert.deepEqual(zeroPriced(null, null), []);
+});
+
+test('G6 the duplicate-number check ignores all white space and case; sharedIssuedNumber names a number two issued orders share', () => {
+  const p = twoColourways();
+  const mk = (number) => { const d = newPO(p, number); d.qty = { blk: { M: '1' } }; d.price = { blk: '1' }; return d; };
+  const first = issuePO(mk('PO-1 -01'), p); p.pos = [first];
+  for (const n of ['po-1-01', ' P O - 1 - 0 1 ', 'PO-1\t-01', 'Po-1 -01']) assert.throws(() => issuePO(mk(n), p), { message: 'Another issued purchase order already uses this number.' }, n);
+  const other = issuePO(mk('PO-1-02'), p);
+  assert.equal(sharedIssuedNumber({ ...p, pos: [first, other] }), '');
+  const twin = { ...other, number: 'po-1-01' };
+  assert.equal(sharedIssuedNumber({ ...p, pos: [first, other, twin] }), 'PO-1 -01');
+  assert.equal(sharedIssuedNumber({ ...p, pos: [first, mk('po-1-01')] }), '', 'a draft with the same number is not an issued order');
+  assert.equal(sharedIssuedNumber({ ...p, pos: [{ ...first, number: '' }, { ...other, number: ' ' }] }), '');
+  assert.equal(sharedIssuedNumber(null), '');
+});
+
+test('G7 draftPrices lists the drafts that hold a typed price for a colourway, with or without quantities', () => {
+  const p = twoColourways();
+  const a = newPO(p, 'PO-A'); a.price = { blk: '12.5' };
+  const b = newPO(p, ''); b.price = { blk: 0, red: '  ' }; b.qty = { red: { M: '3' } };
+  const c = newPO(p, 'PO-C'); c.qty = { blk: { M: '1' } }; c.price = { blk: '4' };
+  p.pos = [a, b, issuePO(c, p)];
+  assert.deepEqual(draftPrices(p, 'blk'), { orders: ['PO-A', 'no number'] });
+  assert.deepEqual(draftPrices(p, 'red'), { orders: [] });
+  assert.deepEqual(draftPrices(p, 'nope'), { orders: [] });
+  assert.deepEqual(draftPrices(null, 'blk'), { orders: [] });
+  assert.equal(draftUnits(p, { colourwayId: 'blk' }).units, 0, 'no quantities in a draft, yet a price is there to lose');
 });

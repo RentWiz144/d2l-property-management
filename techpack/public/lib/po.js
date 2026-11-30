@@ -68,7 +68,11 @@ export function fmtUnitPrice(n) {
 /** Issued means frozen: the status alone, with no snapshot behind it, is still a draft. */
 const isIssued = (po) => po?.status === 'issued' && isObj(po.snapshot);
 
+/** A PO number as it is compared: without any white space, in lower case ("PO-1 -01" = "po-1-01"). */
+const numberKey = (v) => text(v).replace(/\s+/g, '').toLowerCase();
+
 // What the PO shows and counts. Not a copy: internal use only.
+// A snapshot price of null means no price was typed for that colourway.
 function resolve(po, pack) {
   if (isIssued(po)) {
     const s = po.snapshot;
@@ -175,7 +179,10 @@ export function poTotals(po, pack) {
  * no colourway, an entry that cannot be read, no quantity, a colourway with quantities and no
  * unit price, or a number another issued order already has. `others` is the list of orders
  * to check the number against (the pack's own orders unless given); the comparison ignores
- * case and surrounding spaces.
+ * case and all white space.
+ *
+ * A price is frozen as the number that was read, and a colourway with no quantities and no
+ * price typed is frozen with the price null: a missing price is never turned into 0.
  */
 export function issuePO(po, pack, others = pack?.pos) {
   if (isIssued(po)) return clone(po);
@@ -190,8 +197,8 @@ export function issuePO(po, pack, others = pack?.pos) {
       throw new Error('Enter a unit price for every colourway that has quantities first.');
     }
   }
-  const number = String(po.number).trim().toLowerCase();
-  const taken = (Array.isArray(others) ? others : []).some((x) => isIssued(x) && x !== po && x.id !== po.id && text(x.number).trim().toLowerCase() === number);
+  const number = numberKey(po.number);
+  const taken = (Array.isArray(others) ? others : []).some((x) => isIssued(x) && x !== po && x.id !== po.id && numberKey(x.number) === number);
   if (taken) throw new Error('Another issued purchase order already uses this number.');
 
   // The frozen numbers are the ones that were read and counted, for exactly what is shown.
@@ -200,7 +207,7 @@ export function issuePO(po, pack, others = pack?.pos) {
   for (const cw of view.colourways) {
     qty[cw.id] = {};
     for (const size of view.sizes) qty[cw.id][size] = parseQty(own(own(view.qty, cw.id), size)) ?? 0;
-    price[cw.id] = parseMoney(own(view.price, cw.id)) ?? 0;
+    price[cw.id] = parseMoney(own(view.price, cw.id)); // null: no price was typed
   }
   return {
     ...clone(po),
@@ -210,6 +217,60 @@ export function issuePO(po, pack, others = pack?.pos) {
     packRevisionDate: pack?.revisionDate ?? null,
     snapshot: clone({ styleNumber: view.styleNumber, styleName: view.styleName, sizes: view.sizes, colourways: view.colourways, qty, price }),
   };
+}
+
+/**
+ * The colourways an order would be issued with at a unit price of exactly 0 while they have
+ * quantities: their names as the order shows them ("Colourway 2" for one with no name).
+ * [] for an issued order. The page asks before issuing such an order.
+ */
+export function zeroPriced(po, pack) {
+  if (isIssued(po)) return [];
+  const view = resolve(po, pack);
+  const totals = totalsOf(view);
+  const out = [];
+  view.colourways.forEach((cw, i) => {
+    if (totals.byColourway[cw.id].units > 0 && parseMoney(own(view.price, cw.id)) === 0) out.push(text(cw.name).trim() || `Colourway ${i + 1}`);
+  });
+  return out;
+}
+
+/**
+ * A new draft with the quantities, prices and terms of an existing order (for an issued order:
+ * the frozen ones). Only prices that were really typed are copied: a colourway that had no
+ * price stays without one, it never becomes 0.
+ */
+export function duplicatePO(from, pack, number) {
+  const copy = newPO(pack, number);
+  for (const key of ['buyer', 'shipTo', 'manufacturer', 'currency', 'deliveryDate', 'shipMethod', 'incoterm', 'paymentTerms', 'notes']) copy[key] = text(from?.[key]);
+  const shown = clone(resolve(from, pack));
+  copy.qty = shown.qty;
+  copy.price = {};
+  for (const id of Object.keys(shown.price)) {
+    const p = shown.price[id];
+    if (isBlank(p)) continue;
+    // Orders issued before missing prices were kept as missing froze them as 0: such a 0 was
+    // never typed if the order's own price field for that colourway is empty.
+    if (isIssued(from) && p === 0 && isObj(from.price) && isBlank(own(from.price, id))) continue;
+    copy.price[id] = p;
+  }
+  return copy;
+}
+
+/**
+ * The number two issued orders of a pack share (compared as issuePO compares them), as the
+ * first of them writes it; "" when every issued order has its own number.
+ */
+export function sharedIssuedNumber(pack) {
+  const seenAt = new Map();
+  for (const po of Array.isArray(pack?.pos) ? pack.pos : []) {
+    if (!isIssued(po)) continue;
+    const key = numberKey(po.number);
+    if (!key) continue;
+    if (seenAt.has(key)) return seenAt.get(key);
+    seenAt.set(key, text(po.number).trim());
+  }
+  return '';
 }
 
 /** Deep copies of the issued orders of a pack (or of a stored record), in their order. */
@@ -245,7 +306,22 @@ export function draftUnits(pack, what = {}) {
 }
 
 /**
- * Put the issued orders that are in storage back into a pack that is about to be stored.
+ * The draft orders that hold a typed unit price for a colourway the pack has (whether or not
+ * they hold quantities for it). -> {orders: [the numbers of those drafts]}
+ */
+export function draftPrices(pack, colourwayId) {
+  const orders = [];
+  const has = (Array.isArray(pack?.colourways) ? pack.colourways : []).some((cw) => isObj(cw) && cw.id === colourwayId);
+  if (!has) return { orders };
+  for (const po of Array.isArray(pack?.pos) ? pack.pos : []) {
+    if (!isObj(po) || isIssued(po)) continue;
+    if (!isBlank(own(po.price, colourwayId))) orders.push(text(po.number).trim() || 'no number');
+  }
+  return { orders };
+}
+
+/**
+ * Lay the issued orders that storage keeps (in their own store) over a pack.
  * `stored` is the list of issued orders as storage has them. Each one replaces the order with
  * the same id in the pack, exactly as stored, or is put back if the pack no longer has it; so
  * a save can never change or drop an order that has been issued. Everything else in the pack

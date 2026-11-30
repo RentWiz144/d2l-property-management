@@ -27,7 +27,10 @@ If the port is taken, run `node techpack/server.js --port 5000` (any free number
 3. Add **technical flats**: upload a line drawing, or let the AI draw one (see AI below).
 4. Drag the red lettered lines on the flat to the points each row measures.
 5. In **Measurements**, type the base size, then press **Grade row**.
+   You can work in centimetres or inches. Inches grade exactly, to a thousandth of an inch (20 + 0.125 is 20.125).
+   The table, the printed page and the CSV all show the same rounded number: up to 2 decimals in cm, up to 3 in inches.
 6. Fill in materials, construction points, colours, labels and artworks.
+   Numbered markers on the photos follow their construction line when you leave the text box or pause typing.
 7. Check the pages on the right. They are exactly what prints.
 
 Your work saves itself as you type. It is still there after a reload.
@@ -49,13 +52,19 @@ Long sections continue on extra pages by themselves. Every page except the cover
 2. In **Purchase orders**, press **New purchase order**.
 3. Type a quantity for each colourway and size, and a unit price per colourway. A price can have up to 4 decimals, for example `12.345`.
 4. Pick the currency. Amounts print with the currency code, for example `USD 375.00`.
-5. Press **Issue purchase order** when it is agreed. Every colourway with quantities needs a unit price, and the PO number must not be one an issued order already uses.
+5. Press **Issue purchase order** when it is agreed. Every colourway with quantities needs a unit price, and the PO number must not be one an issued order already uses (spaces and capitals do not make a number different).
+
+A missing price is never treated as 0. A colourway with no price prints a dash (—) for its price and amount.
+If you really mean a price of 0 for a colourway with quantities, type `0`. The page then asks "Unit price is 0 for …. Issue anyway?" before it issues.
 
 An issued order is frozen. It keeps the style, sizes, colours, quantities and prices it had on that day.
 If you edit the pack afterwards, the pack moves to the next revision and the issued order does not change.
-To reorder or correct an order, press **Duplicate as new draft**. Drafts can be deleted.
-An issued order cannot be edited or deleted on its own. **Reset** and **Delete** (the whole pack) do remove its issued orders. Both warn you first and say how many.
-Importing a file over a pack that is already here keeps that pack's issued orders as they are.
+To reorder or correct an order, press **Duplicate as new draft**. It copies the quantities and the prices that were typed; a colourway that had no price stays without one. Drafts can be deleted.
+An issued order cannot be edited or deleted on its own. **Reset** and **Delete** (the whole pack) do remove its issued orders. Both warn you first and say how many. Nothing else removes one.
+Issued orders are kept in their own place in the browser, apart from the pack. They stay exactly as issued even if another tab, or a file you import, holds a different version of the pack.
+Importing a file over a pack that is already here keeps that pack's issued orders as they are. Issued orders that are only in the file are added.
+If that leaves two issued orders with the same number, the page tells you. It does not block the import.
+Removing a colourway warns you if a draft order holds quantities or a unit price for it.
 
 Long notes continue on extra pages. The totals stay with the table and the signature lines are on the last page.
 
@@ -74,6 +83,11 @@ Packs live in the browser you made them in. Another browser or computer will not
 If you have the page open in two tabs, a change saved in one shows in the other.
 If both tabs changed the same pack, the second one to save stops and asks: **Load the other tab's version** or **Keep mine and overwrite**.
 Either way, an order issued in the other tab stays issued, exactly as it was.
+Until you have chosen, **Reset** and **Delete** are switched off in that tab.
+
+If you delete a pack in one tab, the other tab closes it and says so.
+If the other tab has changes to it that were not saved yet, it asks instead: **Save it again as a copy** (a new pack) or **Discard**.
+A deleted pack is never stored again under its old identity. If you import its exported file later, it comes back as a new pack.
 
 If a save fails (for example the browser's storage is full), the page says so and keeps trying. Use **Export pack** in the meantime.
 

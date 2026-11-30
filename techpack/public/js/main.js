@@ -1,8 +1,8 @@
 // ChoZen Tech Pack Studio: page start-up, the shared `app` object and the top bar.
 import { newPack, bumpRevision, serializePack, parsePack, uid } from '../lib/pack.js';
 import { measurementsCsv } from '../lib/csv.js';
-import { mergeIssued, issuedOrders } from '../lib/po.js';
-import { loadState, loadPack, loadAside, savePacks, deletePack, setCurrent, setAside, writeNow, storageMode, seen } from './store.js';
+import { mergeIssued, issuedOrders, sharedIssuedNumber } from '../lib/po.js';
+import { loadState, loadPack, loadAside, savePacks, deletePack, setCurrent, setAside, writeNow, storageMode, seen, addIssued, isDeleted, markDeleted } from './store.js';
 import { initForm } from './form.js';
 import { renderPreview, fitPreview } from './preview.js';
 import './po.js'; // adds the purchase orders section, its sheet and the print selector
@@ -41,6 +41,9 @@ const inflight = new Map();   // pack id -> the version handed to storage and no
 const conflicts = new Set();  // pack ids whose write was refused: another tab's save is newer
 const suspects = new Set();   // pack ids another tab saved while they had unsaved edits here
 const replacing = new Set();  // pack ids reset here: their issued orders in storage go too
+const forced = new Set();     // pack ids the user chose to keep over another tab's save: written
+                              // past the "newer save" check until a write of them has succeeded
+const deletedHere = new Set(); // pack ids deleted in another tab while they had unsaved edits here
 let saveTimer = null;
 let retryTimer = null;
 let retryStep = 0;
@@ -52,6 +55,10 @@ const RETRY_MS = [2000, 5000, 15000, 30000]; // then every 30 s
 const NOT_SAVED = 'Your latest changes could not be saved: this browser\'s storage is full or switched off. The page keeps trying. Use Export pack to keep your work.';
 const NO_STORAGE = 'This browser is not keeping your work (its storage is blocked, as it is in some private windows). Use Export pack before you close the page.';
 const CHANGED_ELSEWHERE = 'This pack was changed in another tab. Reload to see it.';
+const DELETED_ELSEWHERE = 'This pack was deleted in another tab.';
+const CHOOSE_FIRST = 'Choose a version first.';
+// A pack that is waiting for the user to decide is not written in the meantime.
+const held = (id) => conflicts.has(id) || deletedHere.has(id);
 let shownNotice = '';
 
 function setSaveStatus(text, bad = false) {
@@ -62,11 +69,12 @@ function setSaveStatus(text, bad = false) {
 }
 
 function showStatus() {
-  const waiting = [...unsaved.keys()].some((id) => !conflicts.has(id));
+  const waiting = [...unsaved.keys()].some((id) => !held(id));
   if (storageMode() === 'memory') setSaveStatus('Not saved: this browser is blocking storage. Use Export pack to keep your work.', true);
   else if (failing && waiting) setSaveStatus('Not saved. Trying again. Use Export pack to keep your work.', true);
   else if (waiting || writing) setSaveStatus('Saving…');
   else if (conflicts.size) setSaveStatus('Not saved: changed in another tab.', true);
+  else if (deletedHere.size) setSaveStatus('Not saved: deleted in another tab.', true);
   else setSaveStatus('Saved');
   if (!(failing && waiting) && shownNotice === NOT_SAVED) app.notify('');
 }
@@ -105,7 +113,7 @@ function settled(entries, results) {
   if (!results) {
     failing = true;
     showStatus();
-    if ([...unsaved.keys()].some((id) => !conflicts.has(id))) {
+    if ([...unsaved.keys()].some((id) => !held(id))) {
       app.notify(NOT_SAVED);
       clearTimeout(retryTimer);
       retryTimer = setTimeout(flush, RETRY_MS[Math.min(retryStep, RETRY_MS.length - 1)]);
@@ -122,12 +130,15 @@ function settled(entries, results) {
     if (r?.status === 'saved') {
       if (unsaved.get(id) === entry.pack) unsaved.delete(id);
       suspects.delete(id);
+      forced.delete(id);
       if (entry.replace) replacing.delete(id);
       announce('save', id);
       if (r.merged) adoptIssued(id, r.issued);
     } else if (r?.status === 'conflict') {
       conflicts.add(id);
       replacing.delete(id); // whatever is chosen next, the other tab's issued orders stay
+    } else if (r?.status === 'deleted') {
+      goneElsewhere(id); // storage refused: the pack was deleted, and this tab had not heard
     }
   }
   showStatus();
@@ -145,12 +156,12 @@ function write(entries) {
   return saving;
 }
 
-const entryFor = (pack) => ({ pack, replace: replacing.has(pack.id) });
+const entryFor = (pack) => ({ pack, replace: replacing.has(pack.id), force: forced.has(pack.id) });
 
 /** Hand everything changed so far to storage. Resolves when storage has confirmed it (or failed). */
 function flush() {
   clearTimeout(saveTimer);
-  const batch = [...unsaved.values()].filter((p) => !conflicts.has(p.id) && inflight.get(p.id) !== p);
+  const batch = [...unsaved.values()].filter((p) => !held(p.id) && inflight.get(p.id) !== p);
   if (!batch.length) return saving;
   return write(batch.map(entryFor));
 }
@@ -160,14 +171,17 @@ function persistNow() {
   if (!app.pack) return;
   clearTimeout(saveTimer);
   // Nothing can be read back while the page closes, so a pack another tab may have stored
-  // since is left to the checked write below rather than written over blind.
-  const entries = [...unsaved.values()].filter((p) => !conflicts.has(p.id) && !suspects.has(p.id)).map(entryFor);
+  // since is left to the checked write below rather than written over blind. (Issued orders
+  // are not at stake either way: they are in their own store, which this does not write.)
+  const entries = [...unsaved.values()].filter((p) => !held(p.id) && !suspects.has(p.id)).map(entryFor);
   for (const { pack } of entries) inflight.set(pack.id, pack);
   writing += 1;
-  if (!writeNow(entries, app.pack.id, (ok, results) => settled(entries, ok ? results : null))) {
-    writing -= 1;
-    for (const { pack } of entries) if (inflight.get(pack.id) === pack) inflight.delete(pack.id);
-  }
+  let taken = entries;
+  const ids = writeNow(entries, app.pack.id, (ok, results) => settled(taken, ok ? results : null));
+  if (!ids) writing -= 1;
+  // What the blind write did not take (or all of it, if it could not start) goes to the checked write.
+  taken = entries.filter(({ pack }) => ids && ids.has(pack.id));
+  for (const { pack } of entries) if (!taken.some((e) => e.pack === pack) && inflight.get(pack.id) === pack) inflight.delete(pack.id);
   flush();
 }
 
@@ -186,7 +200,7 @@ function showStale() {
   if (!box) return;
   const id = [...conflicts][0];
   const pack = id && (unsaved.get(id) || app.packs.find((p) => p.id === id));
-  if (!pack) { box.hidden = true; fill(box); return; }
+  if (!pack) { box.hidden = true; fill(box); lockBar(); return; }
   if (box.dataset.pack === id && !box.hidden) return; // already asking about this pack: leave the focus alone
   box.dataset.pack = id;
   fill(box,
@@ -195,12 +209,108 @@ function showStale() {
     h('button', { type: 'button', class: 'btn', testid: 'stale-keep', title: 'Save this tab\'s version over the other one. Issued purchase orders are kept either way.', onClick: () => keepMine(id) }, 'Keep mine and overwrite'));
   box.hidden = false;
   if (shownNotice === CHANGED_ELSEWHERE) app.notify('');
+  lockBar();
 }
 
-/** Take the pack as another tab stored it (or drop it, if that tab deleted it). */
-function takeStored(id, raw) {
+/** While the page is asking which version of a pack to keep, the pack cannot be reset or deleted. */
+function lockBar() {
+  const asking = ['stale-notice', 'deleted-notice'].some((id) => $(id) && !$(id).hidden);
+  for (const id of ['reset', 'delete-pack']) {
+    const btn = $(id);
+    if (!btn) continue;
+    btn.disabled = asking;
+    if (asking) btn.title = CHOOSE_FIRST; else btn.removeAttribute('title');
+  }
+}
+
+// ---- a pack another tab deleted ------------------------------------------------------------
+
+/** Stop showing a pack; another one (or a fresh one) is opened if it was the open one. */
+function closePack(id) {
+  const mine = app.pack.id === id;
+  app.packs = app.packs.filter((p) => p.id !== id);
+  if (!mine) { emit({ sections: [] }); return; }
+  if (!app.packs.length) { app.add(newPack()); return; }
+  app.pack = app.packs[0];
+  setCurrent(app.pack.id).catch(() => {});
+  emit({ sections: 'all' });
+}
+
+const forget = (id) => { for (const set of [conflicts, suspects, replacing, forced, deletedHere]) set.delete(id); unsaved.delete(id); };
+
+/**
+ * A pack this tab holds was deleted in another tab. With nothing unsaved it is closed here
+ * too. With unsaved edits it stays on the page, is no longer saved, and the user is asked.
+ */
+function goneElsewhere(id) {
+  markDeleted(id);
+  if (!app.packs.some((p) => p.id === id)) return;
+  if (!hasUnsaved(id)) {
+    forget(id);
+    closePack(id);
+    app.notify(DELETED_ELSEWHERE, 'info');
+  } else {
+    for (const set of [conflicts, suspects, replacing, forced]) set.delete(id);
+    deletedHere.add(id);
+  }
+  showStatus();
+  showStale();
+  showDeleted();
+}
+
+function showDeleted() {
+  const box = $('deleted-notice');
+  if (!box) return;
+  const id = [...deletedHere][0];
+  const pack = id && (unsaved.get(id) || app.packs.find((p) => p.id === id));
+  if (!pack) { box.hidden = true; fill(box); lockBar(); return; }
+  if (box.dataset.pack === id && !box.hidden) return;
+  box.dataset.pack = id;
+  fill(box,
+    h('p', { class: 'notice-text' }, `"${packLabel(pack)}" was deleted in another tab. Your latest changes to it are still on this page, but they are no longer being saved.`),
+    h('button', { type: 'button', class: 'btn', testid: 'deleted-copy', title: 'Store what is on this page as a new pack', onClick: () => saveCopy(id) }, 'Save it again as a copy'),
+    h('button', { type: 'button', class: 'btn', testid: 'deleted-discard', title: 'Close the pack here too and drop the changes made in this tab', onClick: () => discardDeleted(id) }, 'Discard'));
+  box.hidden = false;
+  if (shownNotice === CHANGED_ELSEWHERE) app.notify('');
+  lockBar();
+}
+
+/** Store the deleted pack as it is on this page under a new id. The deleted pack stays deleted. */
+async function saveCopy(id) {
+  const pack = unsaved.get(id) || app.packs.find((p) => p.id === id);
+  if (!pack || !deletedHere.has(id)) return;
+  const copy = { ...clone(pack), id: uid() };
+  delete copy.savedSeq;
+  const mine = app.pack.id === id;
+  forget(id);
+  app.packs = app.packs.filter((p) => p.id !== id);
+  // Its issued orders went with the deleted pack; the copy's own are kept under the new id.
+  try { await addIssued(copy.id, issuedOrders(copy)); } catch { /* the copy is stored below; its orders stay marked issued inside it */ }
+  if (mine) app.add(copy);
+  else { app.packs.push(copy); scheduleSave(copy); emit({ sections: [] }); }
+  showStatus();
+  showDeleted();
+}
+
+function discardDeleted(id) {
+  if (!deletedHere.has(id)) return;
+  forget(id);
+  closePack(id);
+  showStatus();
+  showDeleted();
+}
+
+// ---- taking a pack from storage ------------------------------------------------------------
+
+/** A stored record as a pack, with the issued orders storage keeps for it laid over it. */
+function openWithIssued(raw, issued) {
+  return mergeIssued(openStored(raw), issued).pack;
+}
+
+/** Take the pack as another tab stored it. */
+function takeStored(id, raw, issued) {
   let pack;
-  try { pack = openStored(raw); } catch { return false; }
+  try { pack = openWithIssued(raw, issued); } catch { return false; }
   seen(raw);
   const mine = id === app.pack.id;
   const i = app.packs.findIndex((p) => p.id === id);
@@ -211,12 +321,12 @@ function takeStored(id, raw) {
 }
 
 async function loadOther(id) {
-  let raw = null;
-  try { raw = await loadPack(id); } catch { app.notify('The other tab\'s version could not be read. Your changes are still on this page.'); return; }
-  if (!raw) { keepMine(id); return; } // nothing stored any more: this tab's copy is the only one
-  if (!takeStored(id, raw)) { app.notify('The other tab\'s version could not be opened. Your changes are still on this page.'); return; }
-  for (const set of [conflicts, suspects, replacing]) set.delete(id);
-  unsaved.delete(id);
+  let stored = null;
+  try { stored = await loadPack(id); } catch { app.notify('The other tab\'s version could not be read. Your changes are still on this page.'); return; }
+  if (stored.deleted) { goneElsewhere(id); return; }
+  if (!stored.raw) { keepMine(id); return; } // nothing stored any more: this tab's copy is the only one
+  if (!takeStored(id, stored.raw, stored.issued)) { app.notify('The other tab\'s version could not be opened. Your changes are still on this page.'); return; }
+  forget(id);
   showStatus();
   showStale();
 }
@@ -225,8 +335,9 @@ function keepMine(id) {
   conflicts.delete(id);
   suspects.delete(id);
   const pack = unsaved.get(id);
-  // Forced past the "newer save" check only; issued orders in storage are still kept as stored.
-  if (pack) write([{ pack, force: true }]);
+  // Forced past the "newer save" check, and it stays forced until a write has succeeded: a
+  // failed write is tried again with the same choice. Issued orders are kept as issued either way.
+  if (pack) { forced.add(id); write([entryFor(pack)]); }
   showStatus();
   showStale();
 }
@@ -235,18 +346,8 @@ function keepMine(id) {
 async function onRemote(msg) {
   if (!app.pack || !msg || typeof msg.id !== 'string') return;
   const { id } = msg;
-  if (msg.type === 'delete') {
-    if (!app.packs.some((p) => p.id === id)) return;
-    if (hasUnsaved(id)) return; // it has edits here that are about to be stored again
-    app.packs = app.packs.filter((p) => p.id !== id);
-    if (app.pack.id !== id) { emit({ sections: [] }); return; }
-    if (!app.packs.length) { app.add(newPack()); return; }
-    app.pack = app.packs[0];
-    setCurrent(app.pack.id).catch(() => {});
-    emit({ sections: 'all' });
-    return;
-  }
-  if (msg.type !== 'save') return;
+  if (msg.type === 'delete') { goneElsewhere(id); return; }
+  if (msg.type !== 'save' || deletedHere.has(id)) return;
   // A pack with unsaved (or failed-to-save) edits here is never replaced by another tab's.
   const blocked = () => {
     if (!hasUnsaved(id)) return false;
@@ -255,10 +356,10 @@ async function onRemote(msg) {
     return true;
   };
   if (blocked()) return;
-  let raw;
-  try { raw = await loadPack(id); } catch { return; }
-  if (!raw || blocked()) return;
-  takeStored(id, raw);
+  let stored;
+  try { stored = await loadPack(id); } catch { return; }
+  if (!stored.raw || blocked()) return;
+  takeStored(id, stored.raw, stored.issued);
 }
 
 // ---- the app object --------------------------------------------------------------------
@@ -325,6 +426,24 @@ export const app = {
     box.hidden = false;
   },
 
+  /**
+   * Make an order issued: `issued` is what issuePO returned for one of this pack's drafts.
+   * Its record in the issued-orders store is written first, and only then does the pack show
+   * it as issued. Rejects, changing nothing, if storage refuses that record.
+   */
+  async issue(issued) {
+    const { id } = app.pack;
+    await addIssued(id, [issued]);
+    if (app.pack.id === id) {
+      app.update((p) => mergeIssued(p, [issued]).pack, { bump: false, sections: ['pos'] });
+    } else {
+      // Another pack was opened meanwhile: the order's own pack still gets it.
+      adoptIssued(id, [issued]);
+      const pack = app.packs.find((p) => p.id === id);
+      if (pack) scheduleSave(pack);
+    }
+  },
+
   /** Open another stored pack. */
   open(id) {
     const pack = app.packs.find((p) => p.id === id);
@@ -347,8 +466,7 @@ export const app = {
   /** Delete the open pack; another one (or a fresh one) is opened in its place. */
   remove() {
     const id = app.pack.id;
-    for (const set of [conflicts, suspects, replacing]) set.delete(id);
-    unsaved.delete(id);
+    forget(id);
     showStale();
     app.packs = app.packs.filter((p) => p.id !== id);
     const gone = () => deletePack(id).then(() => announce('delete', id), () => {});
@@ -417,9 +535,20 @@ async function importFile(file) {
     } else {
       pack.id = uid();
     }
+  } else if (await isDeleted(pack.id).catch(() => false)) {
+    // A pack deleted in this browser stays deleted: the file comes in as a new pack.
+    pack.id = uid();
   }
+  // Issued orders in the file that this browser does not have yet get their own record; one
+  // it already has (same pack and order) stays exactly as it is and replaces the file's.
+  try {
+    await addIssued(pack.id, issuedOrders(pack));
+    pack = mergeIssued(pack, (await loadPack(pack.id)).issued).pack;
+  } catch { /* storage is refusing writes: the pack is still opened, and the page reports the failed save */ }
   app.notify('');
   app.add(pack);
+  const shared = sharedIssuedNumber(pack);
+  if (shared) app.notify(`Two issued purchase orders share the number ${shared}.`, 'info');
 }
 
 const orders = (n) => `${n} issued purchase order${n === 1 ? '' : 's'}`;
@@ -427,7 +556,7 @@ const orders = (n) => `${n} issued purchase order${n === 1 ? '' : 's'}`;
 /** The issued orders of a pack: the ones in storage, and any on this page not stored yet. */
 async function storedIssued(pack) {
   let stored = [];
-  try { stored = issuedOrders(await loadPack(pack.id)); } catch { stored = []; }
+  try { stored = (await loadPack(pack.id)).issued; } catch { stored = []; }
   const ids = new Set(stored.map((po) => po.id));
   return [...stored, ...issuedOrders(pack).filter((po) => !ids.has(po.id))];
 }
@@ -511,7 +640,8 @@ async function start() {
   const aside = [];
   app.packs = [];
   for (const raw of state.packs) {
-    try { app.packs.push(openStored(raw)); } catch { aside.push(raw?.id); }
+    // The issued orders kept in their own store are laid over each pack as it is opened.
+    try { app.packs.push(openWithIssued(raw, state.issued.get(raw?.id) || [])); } catch { aside.push(raw?.id); }
   }
   for (const id of aside) {
     if (typeof id === 'string' || typeof id === 'number') await setAside(id).catch(() => {});
@@ -544,9 +674,12 @@ async function start() {
   // The last edit before the tab is closed, reloaded or hidden is written at once.
   window.addEventListener('pagehide', persistNow);
   // Changes waiting for the "which version" choice exist only on this page: ask before leaving it.
-  window.addEventListener('beforeunload', (e) => { if (conflicts.size) { e.preventDefault(); e.returnValue = ''; } });
+  window.addEventListener('beforeunload', (e) => { if (conflicts.size || deletedHere.size) { e.preventDefault(); e.returnValue = ''; } });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') persistNow(); });
-  if (channel) channel.onmessage = (e) => { onRemote(e.data).catch(() => {}); };
+  // Messages are handled one after the other, in the order they were sent: a tab that stores
+  // a replacement pack and then deletes the old one is followed in that order here too.
+  let remote = Promise.resolve();
+  if (channel) channel.onmessage = (e) => { remote = remote.then(() => onRemote(e.data)).catch(() => {}); };
   showStatus();
   if (storageMode() === 'memory') app.notify(NO_STORAGE);
   else if (aside.length) {

@@ -19,11 +19,20 @@ export function parseNum(v) {
   return Number.isFinite(n) ? n : null;
 }
 
-/** Number -> cell text, rounded to 2 decimals without trailing zeros ("56", "12.5"). */
-export function numToCell(n) {
-  const r = Math.round(n * 100) / 100;
+/**
+ * Number -> cell text, rounded to `decimals` decimals (2 unless given) without trailing zeros
+ * ("56", "12.5").
+ */
+export function numToCell(n, decimals = 2) {
+  const f = 10 ** decimals;
+  const r = Math.round(n * f) / f;
   return String(r === 0 ? 0 : r);
 }
+
+// A graded value is kept to 4 decimals of a centimetre: fine enough that a measurement and a
+// step typed in inches (stored the same way) grade to exact thousandths of an inch, and still
+// free of float noise. What is shown, printed and exported is rounded further by fmt().
+const STORED_DECIMALS = 4;
 
 const own = (map, key) => (map !== null && typeof map === 'object' && Object.hasOwn(map, key) ? map[key] : undefined);
 
@@ -49,10 +58,10 @@ function grade(row, sizes, baseSize) {
 
   // Write a computed number into a non-manual cell, or leave the cell empty and say why.
   const put = (size, n) => {
-    const r = Math.round(n * 100) / 100;
+    const r = Math.round(n * 10 ** STORED_DECIMALS) / 10 ** STORED_DECIMALS;
     if (r < 0) { delete values[size]; issues.push({ size, reason: 'below zero' }); }
     else if (!(r <= MAX_VALUE)) { delete values[size]; issues.push({ size, reason: 'out of range' }); }
-    else values[size] = numToCell(r);
+    else values[size] = numToCell(r, STORED_DECIMALS);
   };
 
   if (src.noGrade) {

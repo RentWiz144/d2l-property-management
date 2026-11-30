@@ -3,7 +3,7 @@
 import { h } from './dom.js';
 import { packSizes, pickBaseSize, newRow, reletter, letterFor, starterRows } from '../lib/pack.js';
 import { gradeRow, gradeIssues, parseNum } from '../lib/grading.js';
-import { field, selectField, button, check, slot, aiButton, showLen, readLen } from './form-kit.js';
+import { field, selectField, button, check, slot, aiButton, showLen, showCell, readLen } from './form-kit.js';
 import { syncLines } from './overlay.js';
 import { openFinder } from './finder.js';
 import { aiHome } from './ai.js';
@@ -28,7 +28,7 @@ function rowCard(app, row, sizes, base) {
         h('span', { class: 'cell-size' }, size, isBase && h('span', { class: 'cell-tag' }, 'base')),
         h('input', {
           class: 'input', type: 'text', inputmode: 'decimal', autocomplete: 'off', testid: `cell-${L}-${size}`,
-          value: showLen(row.values?.[size], unit), 'aria-label': `${row.name || `Row ${L}`}, size ${size}, ${unit}`,
+          value: showCell(row.values?.[size], unit), 'aria-label': `${row.name || `Row ${L}`}, size ${size}, ${unit}`,
           onInput: (e) => {
             const v = readLen(e.target.value, unit);
             const typed = v.trim() !== '';

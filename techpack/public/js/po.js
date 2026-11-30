@@ -2,7 +2,7 @@
 // A draft order reads its style, sizes and colourways from the pack; an issued order shows
 // only what was frozen when it was issued (see ../lib/po.js).
 import { h, fill, str } from './dom.js';
-import { newPO, poTotals, issuePO, poView, parseQty, parseMoney, fmtUnitPrice } from '../lib/po.js';
+import { newPO, poTotals, issuePO, poView, parseQty, parseMoney, fmtUnitPrice, zeroPriced, duplicatePO } from '../lib/po.js';
 import { field, button } from './form-kit.js';
 import { SECTIONS } from './form.js';
 import { SHEET_BUILDERS, sheet, hbTable, flowSheets, text } from './preview.js';
@@ -201,30 +201,29 @@ function posSection(app) {
       h('p', { class: 'po-sum' }, h('span', { class: 'field-label' }, 'Total units'), totalUnits),
       h('p', { class: 'po-sum po-sum-wide' }, h('span', { class: 'field-label' }, 'Order total'), totalAmount)));
 
-  const issue = () => {
+  const issue = async () => {
     const now = live();
     // Find out first whether the order can be issued at all; the reason is the library's own sentence.
     try { issuePO(now, app.pack); } catch (err) { app.notify(err?.message || 'This purchase order cannot be issued yet.'); refresh(); return; }
+    // A price of exactly 0 may be meant (samples, replacements) or a slip: ask before freezing it.
+    const free = zeroPriced(now, app.pack);
+    if (free.length && !window.confirm(`Unit price is 0 for ${free.join(', ')}. Issue anyway?`)) return;
     if (!window.confirm(`Issue this purchase order? It will be frozen against Rev ${text(app.pack.revision)}.`)) return;
     app.notify('');
     try {
-      app.update((p) => {
-        const at = list(p.pos).findIndex((x) => x.id === po.id);
-        if (at >= 0) p.pos[at] = issuePO(p.pos[at], p);
-      }, PO_SEC);
+      // Frozen from the order as it is now, kept in the issued-orders store, then shown as issued.
+      await app.issue(issuePO(live(), app.pack));
     } catch (err) {
-      app.notify(err?.message || 'This purchase order could not be issued.');
+      const plain = err instanceof Error && !(err instanceof DOMException) && err.message;
+      app.notify(plain || 'This purchase order could not be issued: this browser\'s storage is full or switched off. It is still a draft.');
     }
   };
 
+  // An issued order's quantities and prices are the frozen ones. A price that was never typed is not copied.
   const duplicate = () => app.update((p) => {
     const from = list(p.pos).find((x) => x.id === po.id);
     if (!from) return;
-    const copy = newPO(p, nextNumber(p));
-    for (const key of ['buyer', 'shipTo', 'manufacturer', 'currency', 'deliveryDate', 'shipMethod', 'incoterm', 'paymentTerms', 'notes']) copy[key] = str(from[key]);
-    const shown = poView(from, p); // an issued order's quantities and prices are the frozen ones
-    copy.qty = shown.qty;
-    copy.price = shown.price;
+    const copy = duplicatePO(from, p, nextNumber(p));
     p.pos.push(copy);
     p.poSelected = copy.id;
   }, PO_SEC);
@@ -324,11 +323,16 @@ function poSheets(pack) {
     const n = parseQty(typed);
     return n === null ? text(typed) : (n === 0 ? '' : String(n));
   };
+  // A colourway with no price is printed with a dash, never as 0.
+  const NONE = '\u2014';
+  const unpriced = (cw) => text(own(view.price, cw.id)).trim() === '';
   const priceText = (cw) => {
+    if (unpriced(cw)) return NONE;
     const typed = own(view.price, cw.id);
     const n = parseMoney(typed);
     return n === null ? text(typed) : fmtUnitPrice(n);
   };
+  const amountText = (cw) => (unpriced(cw) ? NONE : money(totals.byColourway[cw.id]?.amount ?? 0, code));
   const party = (label, value) => h('div', { class: 'po-party' }, h('h2', { class: 'doc-h' }, label), h('p', { class: 'po-pre' }, text(value) || ' '));
   const term = (label, value) => [h('dt', null, label), h('dd', null, text(value) || ' ')];
   const sign = (who) => h('div', { class: 'po-sign-box' },
@@ -371,7 +375,7 @@ function poSheets(pack) {
             view.sizes.map((s) => h('td', { class: 'col-num' }, qtyText(cw, s))),
             h('td', { class: 'col-num is-base' }, String(totals.byColourway[cw.id]?.units ?? 0)),
             h('td', { class: 'col-num col-money' }, priceText(cw)),
-            h('td', { class: 'col-num col-money' }, money(totals.byColourway[cw.id]?.amount ?? 0, code)))),
+            h('td', { class: 'col-num col-money' }, amountText(cw)))),
           tail && !view.colourways.length ? h('tr', null, h('td', { colspan: 4 + view.sizes.length }, 'No colourways on this order.')) : null,
           tail ? h('tr', { class: 'is-total' },
             h('td', { class: 'col-name' }, 'Total'),

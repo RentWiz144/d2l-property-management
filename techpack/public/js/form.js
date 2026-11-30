@@ -329,35 +329,65 @@ function markersPart(app) {
 
 const MARKERS_CHECK = 'The construction list changed. Check that each marker still matches its line.';
 
+// How long after the last keystroke the markers are brought into line with the text.
+const MARKERS_IDLE_MS = 1500;
+// The waiting "bring the markers into line" step of the construction field, if there is one:
+// it is run at once when the page is hidden or closed, before the pack is written.
+let pendingMarkers = null;
+
 /**
- * The construction text was typed into. Markers stay with their own line: a marker whose line
- * was deleted goes with it, and the ones after an inserted or deleted line take their line's
- * new number. An edit that cannot be followed leaves the markers alone and says so.
+ * The construction text was edited from the lines `before` to what the pack holds now: bring
+ * the markers into line. Markers stay with their own line: a marker whose line was deleted
+ * goes with it, and the ones after an inserted or deleted line take their line's new number.
+ * An edit that cannot be followed leaves the markers alone and says so.
  */
-function editConstruction(app, typed) {
-  let lost = false;
-  let moved = false;
-  app.update((p) => {
-    const mapped = remapMarkers(p.markers, constructionPoints(p.constructionText), constructionPoints(typed));
-    p.constructionText = typed;
-    const placed = ['front', 'back'].some((side) => Array.isArray(p.markers?.[side]) && p.markers[side].length > 0);
-    lost = !mapped.ok && placed;
-    moved = mapped.changed;
-    if (mapped.changed) p.markers = mapped.markers;
-  });
-  // Only the marker editor is redrawn, and only when a marker changed: the text box keeps its cursor.
-  const editor = document.querySelector('[data-slot="markers-editor"]');
-  if (moved && editor) fill(editor, markersPart(app));
-  if (lost) app.notify(MARKERS_CHECK, 'info');
+function settleMarkers(app, before) {
+  const after = constructionPoints(app.pack.constructionText);
+  if (JSON.stringify(before) === JSON.stringify(after)) return;
+  const mapped = remapMarkers(app.pack.markers, before, after);
+  const placed = ['front', 'back'].some((side) => Array.isArray(app.pack.markers?.[side]) && app.pack.markers[side].length > 0);
+  if (mapped.changed) {
+    app.update((p) => { p.markers = mapped.markers; });
+    // Only the marker editor is redrawn, and only when a marker changed: the text box keeps its cursor.
+    const editor = document.querySelector('[data-slot="markers-editor"]');
+    if (editor) fill(editor, markersPart(app));
+  }
+  if (!mapped.ok && placed) app.notify(MARKERS_CHECK, 'info');
 }
 
 function constructionSection(app) {
+  // The markers follow the text when the field is left, or after a pause in typing, never
+  // key by key: selecting a line's words and typing new ones is an edit to that line, not
+  // a line removed and another added. `settled` is the text the markers were last matched to.
+  let settled = constructionPoints(app.pack.constructionText);
+  let timer = null;
+  let box = null;
+  const commit = () => {
+    clearTimeout(timer);
+    timer = null;
+    if (pendingMarkers === commit) pendingMarkers = null;
+    if (!box || !box.isConnected) return; // the section was rebuilt: its new field has taken over
+    const before = settled;
+    settled = constructionPoints(app.pack.constructionText);
+    settleMarkers(app, before);
+  };
+  const part = field('Construction points', {
+    testid: 'construction', multiline: true, rows: 6, value: app.pack.constructionText ?? '',
+    hint: 'One point per line. They are numbered in print. A marker on the photo stays with its line when lines are added or deleted.',
+    onInput: (v) => {
+      app.update((p) => { p.constructionText = v; });
+      clearTimeout(timer);
+      timer = setTimeout(commit, MARKERS_IDLE_MS);
+      pendingMarkers = commit;
+    },
+    attrs: {
+      onFocus: () => { if (timer === null) settled = constructionPoints(app.pack.constructionText); },
+      onBlur: commit,
+    },
+  });
+  box = part.querySelector('textarea');
   return [
-    field('Construction points', {
-      testid: 'construction', multiline: true, rows: 6, value: app.pack.constructionText ?? '',
-      hint: 'One point per line. They are numbered in print. A marker on the photo stays with its line when lines are added or deleted.',
-      onInput: (v) => editConstruction(app, v),
-    }),
+    part,
     slot('markers-editor', markersPart(app)),
     aiHome('construction'),
   ];
@@ -412,6 +442,11 @@ export function initForm(root, app) {
     }
     if (refocus) root.querySelector(`[data-testid="${CSS.escape(focusId)}"]`)?.focus({ preventScroll: true });
   };
+
+  // Registered before the page's own "write now" listeners, so the markers are settled first.
+  const settlePending = () => { if (pendingMarkers) pendingMarkers(); };
+  window.addEventListener('pagehide', settlePending);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') settlePending(); });
 
   const all = SECTIONS.map((s) => s.id);
   render(all);

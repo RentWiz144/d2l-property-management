@@ -1,7 +1,7 @@
 // Form parts that edit lists: colourways, image tiles (details, label images) and artworks.
 import { h, str } from './dom.js';
 import { uid } from '../lib/pack.js';
-import { draftUnits } from '../lib/po.js';
+import { draftUnits, draftPrices } from '../lib/po.js';
 import { hexToRgb, rgbToHex } from '../lib/colour.js';
 import { field, button, fileButton, imageSlot, readImages, thumb, slot, showLen, readLen } from './form-kit.js';
 import { autoColoursPart } from './colours.js';
@@ -44,7 +44,12 @@ export function coloursSection(app) {
           const ordered = drafts.units > 0
             ? ` It has ${drafts.units} unit${drafts.units === 1 ? '' : 's'} in draft purchase order${drafts.orders.length === 1 ? '' : 's'} ${drafts.orders.join(', ')}; those quantities will be removed too.`
             : '';
-          if (!window.confirm(`Remove colourway "${str(now.name) || `Colourway ${i + 1}`}" and its colours?${ordered}`)) return;
+          // A unit price typed for it in a draft order goes too, even where no quantity was entered.
+          const prices = draftPrices(app.pack, now.id);
+          const priced = prices.orders.length
+            ? ` Its unit price in draft purchase order${prices.orders.length === 1 ? '' : 's'} ${prices.orders.join(', ')} will be removed too.`
+            : '';
+          if (!window.confirm(`Remove colourway "${str(now.name) || `Colourway ${i + 1}`}" and its colours?${ordered}${priced}`)) return;
           app.update((p) => {
             const [gone] = p.colourways.splice(i, 1);
             // Draft orders drop its quantities and price; issued orders are frozen and keep theirs.

@@ -110,7 +110,7 @@ export const checks = [
     await page.fill(tid('cell-A-M'), '46');
     await page.fill(tid('step-A-L'), '2');
     await page.click(tid('grade-A'));
-    await expectValue(page, 'cell-A-L', '48');
+    await expectValue(page, 'cell-A-L', '48.0');
     await page.waitForFunction(() => document.querySelector('[data-page="pom"]')?.textContent.includes('48'));
   } },
   { name: 'grading a row with no base value says so and fills nothing', async fn({ page }) {
@@ -124,7 +124,7 @@ export const checks = [
     await page.click(tid('unit-toggle'));
     await expectValue(page, 'cell-A-M', '18.11');
     await page.click(tid('unit-toggle'));
-    await expectValue(page, 'cell-A-M', '46');
+    await expectValue(page, 'cell-A-M', '46.0');
   } },
   { name: 'size range S, M, L keeps the M value and removes XS', async fn({ page }) {
     assert.equal(await page.locator(tid('cell-A-XS')).count(), 1);
@@ -132,8 +132,8 @@ export const checks = [
     const asked = nextDialog(page, true); // the sizes being dropped hold graded values, so the page asks before dropping them
     await page.press(tid('field-sizeRange'), 'Tab');
     assert.match(await asked, /^Removing sizes XS, XL, 2XL, 3XL will delete their measurements\. Continue\?$/);
-    await expectValue(page, 'cell-A-M', '46');
-    await expectValue(page, 'cell-A-L', '48');
+    await expectValue(page, 'cell-A-M', '46.0');
+    await expectValue(page, 'cell-A-L', '48.0');
     assert.equal(await page.locator(tid('cell-A-XS')).count(), 0);
   } },
   { name: 'a 4000x3000 photo is stored at 1600 px or less on its long edge', async fn({ page }) {
@@ -168,7 +168,7 @@ export const checks = [
     await page.reload();
     await page.waitForSelector(tid('field-styleName'));
     await expectValue(page, 'field-styleName', STYLE);
-    await expectValue(page, 'cell-A-M', '46');
+    await expectValue(page, 'cell-A-M', '46.0');
     await page.waitForFunction(() => document.querySelector('[data-page="cover"] img[data-photo="front"]')?.naturalWidth > 0);
   } },
   { name: 'export pack then import it restores the style name', async fn({ page, state }) {
@@ -187,7 +187,7 @@ export const checks = [
     await page.setInputFiles(tid('import-pack'), { name: 'other.json', mimeType: 'application/json', buffer: Buffer.from('{"a":1}') });
     await page.waitForFunction((sel) => document.querySelector(sel)?.textContent.includes('Not a ChoZen tech pack file'), tid('notice'));
     await expectValue(page, 'field-styleName', STYLE);
-    await expectValue(page, 'cell-A-M', '46');
+    await expectValue(page, 'cell-A-M', '46.0');
     assert.equal(await page.locator(`${tid('pack-select')} option`).count(), 1);
   } },
   { name: 'colourways: add a colourway and a colour row, shown on the colours sheet', async fn({ page }) {
@@ -758,12 +758,12 @@ checks.push(
     await page.screenshot({ path: path.join(outDir, 'task4-finder.png') });
     await page.click(tid('finder-import'));
     await page.waitForSelector(tid('finder-run'), { state: 'hidden' });
-    await expectValue(page, 'cell-D-M', '54');
+    await expectValue(page, 'cell-D-M', '54.0');
     await expectValue(page, 'cell-D-L', '56.5');
     await expectValue(page, 'cell-D-S', '51.5');
     await expectValue(page, 'cell-C-M', '68.5');
-    await expectValue(page, 'cell-C-L', '70'); // typed by hand: kept
-    await expectValue(page, 'cell-C-XL', '72');
+    await expectValue(page, 'cell-C-L', '70.0'); // typed by hand: kept
+    await expectValue(page, 'cell-C-XL', '72.0');
     assert.equal(await rowCount(page), 10, 'the unmatched measurement was not added');
     assert.ok(await page.$eval(tid('cell-D-M'), (el) => el.closest('.cell').classList.contains('is-manual')));
     await page.waitForFunction(() => document.querySelector('[data-page="pom"]').textContent.includes('56.5'));
@@ -782,9 +782,9 @@ checks.push(
     await page.click(tid('finder-import'));
     await page.waitForSelector(tid('row-K-name'));
     await expectValue(page, 'row-K-name', 'HOOD DEPTH');
-    await expectValue(page, 'cell-K-M', '35');
+    await expectValue(page, 'cell-K-M', '35.0');
     await expectValue(page, 'cell-K-L', '');
-    await expectValue(page, 'cell-D-M', '54');
+    await expectValue(page, 'cell-D-M', '54.0');
     assert.equal(await lineHandles(page), 11);
   } },
   { name: 'T4 auto-points proposes markers with their text, numbered on from the existing points', async fn({ page, state }) {
@@ -964,7 +964,7 @@ checks.push(
     });
     const sheet = await page.$eval('[data-page="pom"] .pom-table tbody tr', (tr) => ({ value: tr.querySelector('td.is-base').textContent, tol: tr.children[2].textContent }));
     const { text } = await downloadText(page, 'export-csv');
-    const lines = text.replace(/^﻿/, '').split('\r\n').map((l) => l.split(','));
+    const lines = text.replace(/^\uFEFF/, '').split('\r\n').map((l) => l.split(','));
     const col = lines[0].indexOf('M');
     assert.equal(lines[1][col], sheet.value, 'CSV cell and sheet cell');
     assert.equal(lines[1][2], sheet.tol, 'CSV tolerance and sheet tolerance');
@@ -987,14 +987,14 @@ checks.push(
   { name: 'A4 removing sizes that hold measurements asks first; declining restores the size range', async fn({ page }) {
     const before = await value(page, 'field-sizeRange');
     assert.equal(before, 'XS, S, M, L, XL, 2XL, 3XL');
-    await expectValue(page, 'cell-D-XL', '59');
+    await expectValue(page, 'cell-D-XL', '59.0');
     await page.fill(tid('field-sizeRange'), 'XS, S, M, L');
     const asked = nextDialog(page, false);
     await page.press(tid('field-sizeRange'), 'Enter');
     assert.equal(await asked, 'Removing sizes XL, 2XL, 3XL will delete their measurements. Continue?');
     await expectValue(page, 'field-sizeRange', before);
-    await expectValue(page, 'cell-D-XL', '59');
-    await expectValue(page, 'cell-D-M', '54');
+    await expectValue(page, 'cell-D-XL', '59.0');
+    await expectValue(page, 'cell-D-M', '54.0');
     await page.waitForFunction(() => (document.querySelector('[data-page="pom"] thead')?.textContent || '').includes('3XL'));
   } },
   { name: 'A4 respelling a size ("M" to "m") keeps its column and asks nothing', async fn({ page }) {
@@ -1004,14 +1004,14 @@ checks.push(
     try {
       await page.fill(tid('field-sizeRange'), 'XS, S, m, L, XL, 2XL, 3XL');
       await page.press(tid('field-sizeRange'), 'Tab');
-      await expectValue(page, 'cell-D-m', '54');
-      await expectValue(page, 'cell-C-L', '70');
+      await expectValue(page, 'cell-D-m', '54.0');
+      await expectValue(page, 'cell-C-L', '70.0');
       assert.equal(await value(page, 'base-size'), 'm');
       assert.equal(await page.locator(tid('step-D-m')).count(), 1, 'the step went with the column');
       assert.ok(await page.$eval(tid('cell-D-m'), (el) => el.closest('.cell').classList.contains('is-manual')), 'still marked as typed by hand');
       await page.fill(tid('field-sizeRange'), 'XS, S, M, L, XL, 2XL, 3XL');
       await page.press(tid('field-sizeRange'), 'Tab');
-      await expectValue(page, 'cell-D-M', '54');
+      await expectValue(page, 'cell-D-M', '54.0');
       assert.equal(await value(page, 'base-size'), 'M');
       assert.equal(dialogs, 0, 'a change of spelling should not ask anything');
     } finally {
@@ -1089,7 +1089,7 @@ checks.push(
       await page.waitForFunction(([sel, v]) => ![...document.querySelectorAll(`${sel} option`)].some((o) => o.value === v), [tid('pack-select'), id]);
     }
     await page.selectOption(tid('pack-select'), state.homeId);
-    await expectValue(page, 'cell-D-M', '54');
+    await expectValue(page, 'cell-D-M', '54.0');
     await expectValue(page, 'cell-A-M', '54.25');
   } },
   { name: 'A1 text typed just before a reload is kept; file inputs of a new pack are named', async fn(ctx) {
@@ -2046,7 +2046,7 @@ checks.push(
       await page.fill(tid('colourway-0-name'), 'Onyx'); // renamed after the card was drawn
       const kept = nextDialog(page, false);
       await page.click(tid('colourway-0-remove'));
-      assert.equal(await kept, 'Remove colourway "Onyx" and its colours? It has 30 units in draft purchase order PO-CZ-PO-1-01; those quantities will be removed too.');
+      assert.equal(await kept, 'Remove colourway "Onyx" and its colours? It has 30 units in draft purchase order PO-CZ-PO-1-01; those quantities will be removed too. Its unit price in draft purchase order PO-CZ-PO-1-01 will be removed too.');
       await expectValue(page, 'colourway-0-name', 'Onyx');
       await expectValue(page, 'po-qty-0-M', '20');
       // a size that holds quantities (L has 10)
@@ -2176,7 +2176,7 @@ checks.push(
       await asked;
       await page.waitForSelector(tid('finder-import'));
       await page.click(tid('finder-import'));
-      await expectValue(page, 'cell-D-M', '54');
+      await expectValue(page, 'cell-D-M', '54.0');
       await page.waitForFunction(() => document.querySelectorAll('[data-page="pom"] [data-ai-footnote]').length > 0);
       assert.deepEqual([...new Set(await footnotes())], [NOTE]);
       assert.equal(await visibleInPrint(page, '[data-page="pom"] [data-ai-footnote]'), (await footnotes()).length, 'the footnote prints');
@@ -2191,6 +2191,549 @@ checks.push(
       await page.uncheck(tid('measurements-confirmed'));
       await page.waitForFunction(() => document.querySelectorAll('[data-page="pom"] [data-ai-footnote]').length > 0);
       await expectPaged(page, 'A4');
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } },
+);
+
+// ---- Second review fixes (G1 to G7) ----------------------------------------------------------
+
+/** Every [key, value] of one object store of the page's database, read without the app's help. */
+const idbAll = (page, store) => page.evaluate((name) => new Promise((resolve, reject) => {
+  const open = indexedDB.open('chozen-techpack');
+  open.onerror = () => reject(open.error);
+  open.onsuccess = () => {
+    const db = open.result;
+    const t = db.transaction([name], 'readonly');
+    const keys = t.objectStore(name).getAllKeys();
+    const values = t.objectStore(name).getAll();
+    t.oncomplete = () => { db.close(); resolve(keys.result.map((k, i) => [k, values.result[i]])); };
+    t.onerror = () => reject(t.error);
+  };
+}), store);
+const packId = (page) => page.inputValue(tid('pack-select'));
+/** Before the page loads: messages from other tabs are held back while window.__deaf is set. */
+const deafHook = (p) => p.addInitScript(() => {
+  const Real = window.BroadcastChannel;
+  window.BroadcastChannel = class extends Real {
+    set onmessage(fn) { super.onmessage = (e) => { if (!window.__deaf) fn(e); }; }
+    get onmessage() { return super.onmessage; }
+  };
+});
+/** The next `n` writes of a pack record fail the way a full disk does. */
+const failPackPuts = (page, n) => page.evaluate((times) => {
+  window.__realPut ||= IDBObjectStore.prototype.put;
+  window.__putFailed = 0;
+  IDBObjectStore.prototype.put = function put(...args) {
+    if (this.name === 'packs' && window.__putFailed < times) { window.__putFailed += 1; throw new DOMException('The quota has been exceeded.', 'QuotaExceededError'); }
+    return window.__realPut.apply(this, args);
+  };
+}, n);
+const barLocked = (page) => page.$$eval(`${tid('reset')}, ${tid('delete-pack')}`, (els) => els.map((e) => [e.disabled, e.getAttribute('title')]));
+const moneyCells = (page) => page.$$eval('[data-page="po"] .po-table tbody tr[data-cw]', (rows) => rows.map((r) => [...r.querySelectorAll('td.col-money')].map((td) => td.textContent.trim())));
+
+/** Tab A deletes the pack both tabs hold; with `typing`, tab B has edits that are not saved yet. */
+async function deletedTabs(ctx, { typing }) {
+  const fresh = await freshContext(ctx);
+  const a = await fresh.open();
+  await a.fill(tid('field-styleName'), 'Doomed Jacket');
+  await waitSaved(a);
+  const id = await packId(a);
+  const b = await fresh.open();
+  await expectValue(b, 'field-styleName', 'Doomed Jacket');
+  if (typing) {
+    await b.evaluate((sel) => {
+      const input = document.querySelector(sel);
+      let n = 0;
+      const type = () => { n += 1; input.value = `Typed in tab B ${n}`; input.dispatchEvent(new Event('input', { bubbles: true })); };
+      type();
+      window.__typing = setInterval(type, 50);
+    }, tid('field-styleName'));
+  }
+  const asked = nextDialog(a, true);
+  await a.click(tid('delete-pack'));
+  assert.match(await asked, /^Delete "Doomed Jacket" from this browser\?/);
+  await a.waitForFunction(([sel, v]) => document.querySelector(sel)?.value !== v, [tid('pack-select'), id]);
+  await waitSaved(a);
+  return { ...fresh, a, b, id };
+}
+/** The deleted pack has left its mark in storage and has no record (and no issued orders) there. */
+async function expectTombstone(page, id) {
+  await page.waitForFunction(() => true);
+  const meta = await idbAll(page, 'meta');
+  const mark = meta.find(([key]) => key === `deleted:${id}`);
+  assert.ok(mark, `no "deleted:${id}" in the meta store: ${JSON.stringify(meta.map(([k]) => k))}`);
+  assert.match(String(mark[1]?.at), /^\d{4}-\d{2}-\d{2}T/, 'the mark carries the time');
+  assert.ok(!(await idbAll(page, 'packs')).some(([key]) => key === id), 'the deleted pack has a record again');
+  assert.ok(!(await idbAll(page, 'issued')).some(([, r]) => r.packId === id), 'issued orders of the deleted pack are still stored');
+}
+async function deletedWithEdits(ctx, choice) {
+  const { a, b, id, context, problems } = await deletedTabs(ctx, { typing: true });
+  try {
+    await b.waitForSelector(tid('deleted-notice'));
+    assert.match((await b.textContent(tid('deleted-notice'))).replace(/\s+/g, ' '), /was deleted in another tab\. Your latest changes to it are still on this page/);
+    assert.deepEqual(await b.$$eval(`${tid('deleted-notice')} button`, (els) => els.map((e) => e.textContent)), ['Save it again as a copy', 'Discard']);
+    await stopTyping(b);
+    const typed = await b.inputValue(tid('field-styleName'));
+    assert.match(typed, /^Typed in tab B \d+$/);
+    // B's edits stay on the page and are not written: half a second later storage still has no such pack
+    await b.fill(tid('field-designer'), 'Still typing');
+    await b.waitForTimeout(600);
+    await waitText(b, 'save-status', 'Not saved: deleted in another tab.');
+    await expectTombstone(a, id);
+    assert.deepEqual(await barLocked(b), [[true, 'Choose a version first.'], [true, 'Choose a version first.']]);
+    if (choice === 'copy') {
+      await b.screenshot({ path: path.join(ctx.outDir, 'g4-deleted-pack-notice.png'), clip: { x: 0, y: 0, width: 1300, height: 300 } });
+      await b.click(tid('deleted-copy'));
+      await b.waitForSelector(tid('deleted-notice'), { state: 'hidden' });
+      await waitSaved(b);
+      await expectValue(b, 'field-styleName', typed);
+      const copyId = await packId(b);
+      assert.notEqual(copyId, id, 'the copy has a new id');
+      await expectTombstone(b, id); // the mark is untouched
+      await reloadReady(b);
+      await expectValue(b, 'field-styleName', typed);
+      await expectValue(b, 'field-designer', 'Still typing');
+      assert.equal(await packId(b), copyId);
+      // the other tab gets the copy as a new pack
+      await a.waitForFunction(([sel, v]) => [...document.querySelectorAll(`${sel} option`)].some((o) => o.value === v), [tid('pack-select'), copyId]);
+    } else {
+      await b.click(tid('deleted-discard'));
+      await b.waitForSelector(tid('deleted-notice'), { state: 'hidden' });
+      await b.waitForFunction(([sel, v]) => document.querySelector(sel)?.value !== v, [tid('pack-select'), id]);
+      await waitSaved(b);
+      assert.notEqual(await b.inputValue(tid('field-styleName')), typed);
+      await reloadReady(b);
+      assert.equal(await b.locator(`${tid('pack-select')} option`).count(), 1);
+      assert.equal(await b.inputValue(tid('field-styleName')), '');
+      await expectTombstone(b, id);
+    }
+    assert.deepEqual(await barLocked(b), [[false, null], [false, null]]);
+    assert.deepEqual(problems, []);
+  } finally {
+    await context.close();
+  }
+}
+
+checks.push(
+  { name: 'G1 inches: 20 in graded with steps 0.125 / 0.125 / 0.25 shows 20.125, 20.25, 20.50 in the form, on the sheet and in the CSV; in cm no cell shows more than 2 decimals and the stored value is kept', async fn(ctx) {
+    const { open, context, problems } = await freshContext(ctx);
+    try {
+      const page = await open();
+      await page.click(tid('unit-toggle'));
+      await page.fill(tid('cell-A-M'), '20');
+      await page.fill(tid('step-A-L'), '0.125');
+      await page.fill(tid('step-A-XL'), '0.125');
+      await page.fill(tid('step-A-2XL'), '0.25');
+      await page.click(tid('grade-A'));
+      await expectValue(page, 'cell-A-L', '20.125');
+      await expectValue(page, 'cell-A-XL', '20.25');
+      await expectValue(page, 'cell-A-2XL', '20.50');
+      await expectValue(page, 'cell-A-M', '20.00');
+      const csvRow = async () => {
+        const lines = (await downloadText(page, 'export-csv')).text.replace(/^\uFEFF/, '').split('\r\n').map((l) => l.split(','));
+        return Object.fromEntries(lines[0].map((name, i) => [name, lines[1][i]]));
+      };
+      const inches = await csvRow();
+      assert.deepEqual([inches.M, inches.L, inches.XL, inches['2XL']], ['20.00', '20.125', '20.25', '20.50']);
+      const sheetRow = () => page.$$eval('[data-page="pom"] .pom-table tbody tr:first-child td', (tds) => tds.map((td) => td.textContent.trim()));
+      await page.waitForFunction(() => document.querySelector('[data-page="pom"] .pom-table tbody tr')?.textContent.includes('20.125'));
+      for (const shown of ['20.00', '20.125', '20.25', '20.50']) assert.ok((await sheetRow()).includes(shown), `the sheet shows ${shown}: ${await sheetRow()}`);
+      // in centimetres every cell shows what the sheet and the CSV print: 2 decimals at most
+      await page.click(tid('unit-toggle'));
+      await expectValue(page, 'cell-A-L', '51.12');
+      const cells = await page.$$eval('[data-testid^="cell-A-"]', (els) => els.map((e) => e.value));
+      assert.equal(cells.length, 7);
+      for (const v of cells) assert.match(v, /^\d+\.\d{1,2}$/, `cm cell shows "${v}"`);
+      const cm = await csvRow();
+      assert.deepEqual([cm.M, cm.L, cm.XL, cm['2XL']], ['50.8', '51.12', '51.44', '52.07']);
+      assert.deepEqual([await value(page, 'cell-A-M'), await value(page, 'cell-A-XL'), await value(page, 'cell-A-2XL')], ['50.8', '51.44', '52.07']);
+      // ...while the pack keeps the finer value, so inches are still exact after a look at cm and a reload
+      const stored = async () => JSON.parse((await downloadText(page, 'export-pack')).text).pack.rows[0].values;
+      assert.deepEqual([(await stored()).L, (await stored()).XL], ['51.1175', '51.435']);
+      await page.click(tid('unit-toggle'));
+      await expectValue(page, 'cell-A-L', '20.125');
+      await reloadReady(page);
+      await expectValue(page, 'cell-A-L', '20.125');
+      await expectValue(page, 'cell-A-XL', '20.25');
+      // typing into the cm cell is what replaces the stored value
+      await page.click(tid('unit-toggle'));
+      await page.fill(tid('cell-A-L'), '51.12');
+      await page.waitForTimeout(50);
+      assert.equal((await stored()).L, '51.12');
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } },
+  { name: 'G2 an order issued with one colourway left empty prints a dash for its price and amount; its duplicate has no price there, so 500 units typed in it refuse to issue; a typed price of 0 asks first and prints "0.00"', async fn(ctx) {
+    const { open, context, problems } = await freshContext(ctx);
+    try {
+      const page = await open();
+      await page.fill(tid('field-styleNumber'), 'CZ-PO-2');
+      for (const [i, name] of [[0, 'Black'], [1, 'Red']]) {
+        await page.click(tid('add-colourway'));
+        await page.fill(tid(`colourway-${i}-name`), name);
+      }
+      await page.click(tid('po-new'));
+      await expectValue(page, 'po-number', 'PO-CZ-PO-2-01');
+      await page.fill(tid('po-qty-0-M'), '20');
+      await page.fill(tid('po-price-0'), '12.5');
+      await waitPo(page, 'USD 250.00');
+      // already on the draft: the colourway with nothing in it shows no price and no amount
+      assert.deepEqual(await moneyCells(page), [['12.50', 'USD 250.00'], ['—', '—']]);
+      await issueOrder(page); // Red is empty
+      assert.deepEqual(await moneyCells(page), [['12.50', 'USD 250.00'], ['—', '—']]);
+      await expectValue(page, 'po-price-1', '');
+      const frozen = JSON.parse((await downloadText(page, 'export-pack')).text).pack.pos[0];
+      assert.equal(frozen.snapshot.price[Object.keys(frozen.snapshot.qty)[1]], null, 'the missing price is frozen as null');
+      await reloadReady(page);
+      assert.deepEqual(await moneyCells(page), [['12.50', 'USD 250.00'], ['—', '—']]);
+      await page.click(tid('po-duplicate'));
+      await expectValue(page, 'po-number', 'PO-CZ-PO-2-02');
+      await expectValue(page, 'po-price-0', '12.5');
+      await expectValue(page, 'po-price-1', ''); // not 0
+      await page.fill(tid('po-qty-1-M'), '500');
+      await waitText(page, 'po-total-units', '520');
+      let asked = 0;
+      const counter = (d) => { asked += 1; d.dismiss().catch(() => {}); };
+      page.on('dialog', counter);
+      try {
+        await page.click(tid('po-issue'));
+        await waitNotice(page, 'Enter a unit price for every colourway that has quantities first.');
+      } finally { page.off('dialog', counter); }
+      assert.equal(asked, 0, 'nothing to confirm while the order cannot be issued');
+      assert.match(await page.textContent(tid('po-status')), /^\s*Draft/);
+      // a price of exactly 0 is asked about by name; "no" leaves the draft as it is
+      await page.fill(tid('po-price-1'), '0');
+      const no = nextDialog(page, false);
+      await page.click(tid('po-issue'));
+      assert.equal(await no, 'Unit price is 0 for Red. Issue anyway?');
+      await page.waitForTimeout(150);
+      assert.match(await page.textContent(tid('po-status')), /^\s*Draft/);
+      const yes = nextDialogs(page, 2, true);
+      await page.click(tid('po-issue'));
+      const said = await yes;
+      assert.equal(said[0], 'Unit price is 0 for Red. Issue anyway?');
+      assert.match(said[1], /^Issue this purchase order\?/);
+      await waitText(page, 'po-status', 'Issued');
+      await page.waitForFunction(() => document.querySelectorAll('[data-page="po"] .po-table tbody tr[data-cw]')[1]?.querySelector('td.col-money')?.textContent.trim() === '0.00');
+      assert.deepEqual(await moneyCells(page), [['12.50', 'USD 250.00'], ['0.00', 'USD 0.00']]);
+      await waitSaved(page);
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } },
+  { name: 'G3 a tab that never heard the order was issued, edits it and writes as the page closes: the order stays issued with its quantities, and its record in the issued store is untouched', async fn(ctx) {
+    const fresh = await freshContext(ctx);
+    try {
+      const a = await fresh.open();
+      await draftOrder(a);
+      const b = await fresh.open(deafHook);
+      await expectValue(b, 'po-qty-0-M', '20');
+      await b.evaluate(() => { window.__deaf = true; });
+      assert.deepEqual(await idbAll(a, 'issued'), [], 'nothing is in the issued store before an order is issued');
+      await issueOrder(a);
+      const id = await packId(a);
+      const before = await idbAll(a, 'issued');
+      assert.equal(before.length, 1);
+      assert.equal(before[0][0], `${id}:${before[0][1].po.id}`, 'keyed by pack id and order id');
+      assert.equal(before[0][1].po.status, 'issued');
+      // tab B still shows the draft; it changes a quantity and the page-close write follows at once
+      assert.match(await b.textContent(tid('po-status')), /^\s*Draft/);
+      await b.evaluate((sel) => {
+        const input = document.querySelector(sel);
+        input.value = '99';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        window.dispatchEvent(new Event('pagehide'));
+      }, tid('po-qty-0-M'));
+      // that blind write did reach the pack record (as a draft with 99)...
+      await a.waitForFunction(() => true);
+      await b.waitForTimeout(300);
+      const record = (await idbAll(a, 'packs')).find(([key]) => key === id)[1];
+      const inRecord = record.pos[0];
+      assert.ok(inRecord.status === 'issued' || Object.values(inRecord.qty)[0].M === '99', 'the pack record holds either the issued order or the blind write');
+      // ...and the issued order is what every tab shows, now and after a reload
+      assert.deepEqual(await idbAll(a, 'issued'), before);
+      await b.reload();
+      await ready(b);
+      await expectIssuedAsIssued(b, 'tab B after the blind write and a reload');
+      await expectIssuedAsIssued(a, 'tab A');
+      await a.reload();
+      await ready(a);
+      await expectIssuedAsIssued(a, 'tab A after a reload');
+      // ordinary saves afterwards do not write the issued store either
+      await a.fill(tid('field-designer'), 'After issuing');
+      await waitSaved(a);
+      assert.deepEqual(await idbAll(a, 'issued'), before);
+      assert.equal((await idbAll(a, 'packs')).find(([key]) => key === id)[1].pos[0].status, 'issued', 'the next save puts the issued order back into the pack record');
+      assert.deepEqual(fresh.problems, []);
+    } finally {
+      await fresh.context.close();
+    }
+  } },
+  { name: 'G3 an issued order stored by the earlier version (inside its pack only) gets its record in the issued store when the database is upgraded', async fn(ctx) {
+    const context = await ctx.browser.newContext({ viewport: { width: 1300, height: 900 } });
+    try {
+      const page = await context.newPage();
+      page.setDefaultTimeout(8000);
+      const problems = [];
+      page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+      await page.route(/fonts\.(googleapis|gstatic)\.com/, (route) => route.fulfill({ status: 200, contentType: 'text/css', body: '' }));
+      const pack = packWith({ name: 'From version one', sizes: ['S', 'M', 'L'], rows: 2 });
+      pack.colourways = [{ id: uid(), name: 'Black', colours: [] }];
+      const draft = newPO(pack, 'PO-OLD-01');
+      draft.qty[pack.colourways[0].id] = { M: '20', L: '10' };
+      draft.price[pack.colourways[0].id] = '12.5';
+      pack.pos = [issuePO(draft, pack), newPO(pack, 'PO-OLD-02')];
+      // the database as version 1 made it: two stores, the order only inside the pack record
+      await page.goto(`${ctx.baseUrl}/styles/app.css`);
+      await page.evaluate((stored) => new Promise((resolve, reject) => {
+        const open = indexedDB.open('chozen-techpack', 1);
+        open.onupgradeneeded = () => { open.result.createObjectStore('packs', { keyPath: 'id' }); open.result.createObjectStore('meta'); };
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const t = open.result.transaction(['packs', 'meta'], 'readwrite');
+          t.objectStore('packs').put({ ...stored, savedSeq: 3 });
+          t.objectStore('meta').put(stored.id, 'currentId');
+          t.oncomplete = () => { open.result.close(); resolve(); };
+          t.onerror = () => reject(t.error);
+        };
+      }), JSON.parse(JSON.stringify(pack)));
+      await page.goto(ctx.baseUrl, { waitUntil: 'load' });
+      await ready(page);
+      await expectValue(page, 'field-styleName', 'From version one');
+      const issued = await idbAll(page, 'issued');
+      assert.deepEqual(issued.map(([key]) => key), [`${pack.id}:${pack.pos[0].id}`], 'one record: the issued order, not the draft');
+      assert.deepEqual(issued[0][1].po, JSON.parse(JSON.stringify(pack.pos[0])));
+      await page.selectOption(tid('po-select'), pack.pos[0].id);
+      await expectIssuedAsIssued(page, 'after the upgrade');
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } },
+  { name: 'G4 while the stale notice is shown Reset and Delete are disabled ("Choose a version first."); "Keep mine and overwrite" whose first write fails is tried again still forced, and saves', async fn(ctx) {
+    const { a, b, context, problems } = await staleTabs(ctx);
+    try {
+      await stopTyping(b);
+      await b.waitForSelector(tid('stale-notice'));
+      assert.deepEqual(await barLocked(b), [[true, 'Choose a version first.'], [true, 'Choose a version first.']]);
+      assert.deepEqual(await barLocked(a), [[false, null], [false, null]]);
+      const typed = await b.inputValue(tid('field-styleName'));
+      await failPackPuts(b, 1);
+      await b.click(tid('stale-keep'));
+      await waitText(b, 'save-status', 'Not saved. Trying again.');
+      // no further click: the retry (after 2 s) is still "keep mine", so it is not refused again
+      await b.waitForFunction((sel) => document.querySelector(sel)?.textContent.trim() === 'Saved', tid('save-status'), { timeout: 12000 })
+        .catch(async () => assert.fail(`the retried write did not save: "${await b.textContent(tid('save-status'))}", stale notice shown: ${await b.isVisible(tid('stale-notice'))}`));
+      assert.equal(await b.evaluate(() => window.__putFailed), 1);
+      assert.equal(await b.isVisible(tid('stale-notice')), false);
+      assert.deepEqual(await barLocked(b), [[false, null], [false, null]]);
+      await expectValue(a, 'field-styleName', typed);
+      await expectIssuedAsIssued(b, 'tab B after keeping its own');
+      await reloadReady(b);
+      await expectValue(b, 'field-styleName', typed);
+      await expectIssuedAsIssued(b, 'tab B after a reload');
+      forgive(problems, 0, /quota/i);
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } },
+  { name: 'G4 a pack deleted in another tab: a tab with no unsaved edits closes it and says "This pack was deleted in another tab."', async fn(ctx) {
+    const { a, b, id, context, problems } = await deletedTabs(ctx, { typing: false });
+    try {
+      await waitNotice(b, 'This pack was deleted in another tab.');
+      await b.waitForFunction(([sel, v]) => document.querySelector(sel)?.value !== v && ![...document.querySelectorAll(`${sel} option`)].some((o) => o.value === v), [tid('pack-select'), id]);
+      await expectValue(b, 'field-styleName', '');
+      assert.equal(await b.isVisible(tid('deleted-notice')), false);
+      assert.equal(await packId(b), await packId(a), 'both tabs show the pack that took its place');
+      await expectTombstone(a, id);
+      await reloadReady(b);
+      assert.equal(await b.locator(`${tid('pack-select')} option`).count(), 1);
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } },
+  { name: 'G4 a pack deleted in another tab while it has unsaved edits here: saving stops, and "Save it again as a copy" stores it under a new id (screenshot)', fn: (ctx) => deletedWithEdits(ctx, 'copy') },
+  { name: 'G4 a pack deleted in another tab while it has unsaved edits here: "Discard" closes it and nothing of it is stored', fn: (ctx) => deletedWithEdits(ctx, 'discard') },
+  { name: 'G4 a tab that never heard of the delete cannot store the pack again: its save is refused and the same notice appears', async fn(ctx) {
+    const fresh = await freshContext(ctx);
+    try {
+      const a = await fresh.open();
+      await draftOrder(a);
+      await issueOrder(a);
+      const id = await packId(a);
+      const b = await fresh.open(deafHook);
+      await expectValue(b, 'field-styleName', 'Order Jacket');
+      await b.evaluate(() => { window.__deaf = true; });
+      const asked = nextDialog(a, true);
+      await a.click(tid('delete-pack'));
+      assert.match(await asked, /Its 1 issued purchase order will be deleted too\./);
+      await a.waitForFunction(([sel, v]) => document.querySelector(sel)?.value !== v, [tid('pack-select'), id]);
+      await waitSaved(a);
+      await expectTombstone(a, id);
+      await b.fill(tid('field-styleName'), 'Typed after the delete');
+      await b.waitForSelector(tid('deleted-notice'));
+      await waitText(b, 'save-status', 'Not saved: deleted in another tab.');
+      await expectTombstone(a, id);
+      await b.click(tid('deleted-copy'));
+      await waitSaved(b);
+      await expectValue(b, 'field-styleName', 'Typed after the delete');
+      // the copy keeps the order as issued, under the copy's own id
+      const copyId = await packId(b);
+      assert.notEqual(copyId, id);
+      assert.deepEqual((await idbAll(b, 'issued')).map(([, r]) => r.packId), [copyId]);
+      await reloadReady(b);
+      assert.equal(await packId(b), copyId);
+      await expectIssuedAsIssued(b, 'the copy after a reload');
+      await expectTombstone(b, id);
+      assert.deepEqual(fresh.problems, []);
+    } finally {
+      await fresh.context.close();
+    }
+  } },
+  { name: 'G5 selecting the words of construction line two and typing them again keeps marker 2; a pasted list of the same length keeps every marker and asks to check them', async fn(ctx) {
+    const { open, context, problems } = await freshContext(ctx);
+    try {
+      const page = await open();
+      await page.setInputFiles(tid('photo-front'), { name: 'front.png', mimeType: 'image/png', buffer: makePng(900, 1100) });
+      await page.fill(tid('construction'), 'one\ntwo\nthree');
+      await page.waitForSelector(tid('markers-stage'));
+      const stage = page.locator(tid('markers-stage'));
+      await stage.scrollIntoViewIfNeeded();
+      const box = await stage.boundingBox();
+      for (const [x, y] of [[0.2, 0.2], [0.5, 0.4], [0.7, 0.6]]) {
+        await stage.click({ position: { x: box.width * x, y: box.height * y } });
+        await page.waitForTimeout(60);
+      }
+      await page.waitForSelector(tid('marker-front-3'), { state: 'attached' });
+      const placed = [await spot(page, 'marker-front-1'), await spot(page, 'marker-front-2'), await spot(page, 'marker-front-3')];
+      const markers = () => page.$$eval('[data-testid^="marker-front-"]', (els) => els.map((e) => e.dataset.testid).sort());
+      const samePlaces = async (why) => {
+        assert.deepEqual(await markers(), ['marker-front-1', 'marker-front-2', 'marker-front-3'], why);
+        for (const [i, was] of placed.entries()) {
+          const now = await spot(page, `marker-front-${i + 1}`);
+          assert.ok(near(now.fx, was.fx, 0.005) && near(now.fy, was.fy, 0.005), `${why}: marker ${i + 1} moved`);
+        }
+      };
+      // select "two", delete it, type "TWO"
+      await page.focus(tid('construction'));
+      await page.$eval(tid('construction'), (el) => el.setSelectionRange(4, 7));
+      await page.keyboard.press('Backspace');
+      await expectValue(page, 'construction', 'one\n\nthree');
+      await page.waitForTimeout(200);
+      await samePlaces('with line two emptied, before anything is typed in its place');
+      await page.keyboard.type('TWO');
+      await expectValue(page, 'construction', 'one\nTWO\nthree');
+      await page.keyboard.press('Tab'); // leaving the field settles the markers
+      await page.waitForTimeout(200);
+      await samePlaces('after retyping line two and leaving the field');
+      await page.waitForTimeout(1700); // and nothing changes once the pause has run out either
+      await samePlaces('after the pause');
+      assert.equal(await page.isVisible(tid('notice')), false, 'an edit to one line says nothing');
+      const listed = () => page.locator('[data-page="construction"] [data-point]').evaluateAll((els) => els.map((e) => `${e.textContent.replace(/\s+/g, ' ').trim()}${e.querySelector('.pt-no.is-marked') ? ' *' : ''}`));
+      assert.deepEqual(await listed(), ['1 one *', '2 TWO *', '3 three *']);
+      // select all, delete, paste another list of three lines
+      await page.focus(tid('construction'));
+      await page.keyboard.press('Control+A');
+      await page.keyboard.press('Backspace');
+      await expectValue(page, 'construction', '');
+      await page.keyboard.insertText('alpha\nbeta\ngamma');
+      await expectValue(page, 'construction', 'alpha\nbeta\ngamma');
+      await page.keyboard.press('Tab');
+      await waitNotice(page, 'The construction list changed. Check that each marker still matches its line.');
+      await samePlaces('after pasting a new list of the same length');
+      // without leaving the field, a deleted line takes its marker with it once typing has paused
+      await page.focus(tid('construction'));
+      await page.$eval(tid('construction'), (el) => el.setSelectionRange(0, 6));
+      await page.keyboard.press('Backspace');
+      await expectValue(page, 'construction', 'beta\ngamma');
+      await page.waitForTimeout(300);
+      assert.equal((await markers()).length, 3, 'not key by key');
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid^="marker-front-"]').length === 2, null, { timeout: 4000 });
+      const beta = await spot(page, 'marker-front-1');
+      assert.ok(near(beta.fx, placed[1].fx, 0.005) && near(beta.fy, placed[1].fy, 0.005), 'the marker for "beta" is now marker 1 where it was placed');
+      assert.equal(await page.evaluate(() => document.activeElement?.dataset?.testid), 'construction', 'the text box kept the focus');
+      await reloadReady(page);
+      assert.equal(await page.locator('[data-testid^="marker-front-"]').count(), 2);
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } },
+  { name: 'G6 a number that differs only by spaces inside it or by case is refused; an import that leaves two issued orders with one number says so and keeps both', async fn(ctx) {
+    const { open, context, problems } = await freshContext(ctx);
+    try {
+      const page = await open();
+      await draftOrder(page);
+      await issueOrder(page);
+      const id = await packId(page);
+      await page.click(tid('po-duplicate'));
+      await expectValue(page, 'po-number', 'PO-CZ-PO-1-02');
+      await page.fill(tid('po-number'), 'po-cz-po-1 -01');
+      let asked = 0;
+      const counter = (d) => { asked += 1; d.dismiss().catch(() => {}); };
+      page.on('dialog', counter);
+      try {
+        await page.click(tid('po-issue'));
+        await waitNotice(page, 'Another issued purchase order already uses this number.');
+      } finally { page.off('dialog', counter); }
+      assert.equal(asked, 0);
+      await page.fill(tid('po-number'), 'PO-CZ-PO-1-02');
+      await waitSaved(page);
+      const before = await idbAll(page, 'issued');
+      assert.equal(before.length, 1);
+      // a file of this pack in which a different issued order carries the same number, spelt another way
+      const file = JSON.parse((await downloadText(page, 'export-pack')).text);
+      const theirs = { ...JSON.parse(JSON.stringify(file.pack.pos[0])), id: uid(), number: 'po-cz-po-1 -01' };
+      const tampered = JSON.parse(JSON.stringify(file.pack.pos[0]));
+      tampered.snapshot.qty[file.pack.colourways[0].id].M = 999; // the file's idea of the order this browser issued
+      file.pack.pos = [tampered, theirs];
+      const replace = nextDialog(page, true);
+      await page.setInputFiles(tid('import-pack'), { name: 'pack.techpack.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(file)) });
+      assert.match(await replace, /Its 1 issued purchase order will be kept as it is now/);
+      await waitNotice(page, 'Two issued purchase orders share the number PO-CZ-PO-1-01.');
+      await waitSaved(page);
+      const options = () => page.$$eval(`${tid('po-select')} option`, (els) => els.map((e) => e.textContent).sort());
+      assert.deepEqual(await options(), ['PO-CZ-PO-1-01 · Issued', 'po-cz-po-1 -01 · Issued']);
+      // the record this browser had is exactly as it was; the file's other order has been added
+      const after = await idbAll(page, 'issued');
+      assert.deepEqual(after.find(([key]) => key === before[0][0]), before[0]);
+      assert.deepEqual(after.map(([key]) => key).sort(), [before[0][0], `${id}:${theirs.id}`].sort());
+      await reloadReady(page);
+      assert.deepEqual(await options(), ['PO-CZ-PO-1-01 · Issued', 'po-cz-po-1 -01 · Issued']);
+      await page.selectOption(tid('po-select'), before[0][1].po.id);
+      await expectIssuedAsIssued(page, 'the order this browser issued, after the import and a reload');
+      assert.deepEqual(problems, []);
+    } finally {
+      await context.close();
+    }
+  } },
+  { name: 'G7 removing a colourway that only has a unit price in a draft order (no quantities) says the price goes too', async fn(ctx) {
+    const { open, context, problems } = await freshContext(ctx);
+    try {
+      const page = await open();
+      await page.fill(tid('field-styleNumber'), 'CZ-PO-1');
+      await page.click(tid('add-colourway'));
+      await page.fill(tid('colourway-0-name'), 'Black');
+      await page.click(tid('po-new'));
+      await expectValue(page, 'po-number', 'PO-CZ-PO-1-01');
+      await page.fill(tid('po-price-0'), '12.5');
+      await waitSaved(page);
+      const kept = nextDialog(page, false);
+      await page.click(tid('colourway-0-remove'));
+      assert.equal(await kept, 'Remove colourway "Black" and its colours? Its unit price in draft purchase order PO-CZ-PO-1-01 will be removed too.');
+      await expectValue(page, 'po-price-0', '12.5');
+      const gone = nextDialog(page, true);
+      await page.click(tid('colourway-0-remove'));
+      await gone;
+      await page.waitForFunction((sel) => !document.querySelector(sel), tid('colourway-0-name'));
       assert.deepEqual(problems, []);
     } finally {
       await context.close();

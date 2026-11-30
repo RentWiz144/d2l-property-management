@@ -13,6 +13,18 @@ export function showLen(v, unit) {
 }
 
 /**
+ * A stored measurement as a table cell shows it: the same number the sheet and the CSV print
+ * (see fmt), in either unit. The stored value can be finer (4 decimals of a centimetre, for a
+ * measurement typed or graded in inches); it is only replaced when the cell is typed into.
+ * Text such as "n/a" is shown as typed.
+ */
+export function showCell(v, unit) {
+  const n = parseNum(typeof v === 'number' ? v : str(v));
+  if (n === null) return str(v);
+  return unit === 'in' ? fmt(toInches(n), 'in') : fmt(n, 'cm');
+}
+
+/**
  * What the user typed in the pack's unit, as the centimetre text to store. Text that is not a
  * number is kept. Inches are stored to 4 decimals of a centimetre, so that what was typed to
  * a thousandth of an inch (21.375) is shown again exactly as typed.
