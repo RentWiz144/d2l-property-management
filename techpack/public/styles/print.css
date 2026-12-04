@@ -173,6 +173,8 @@ body[data-paper="Letter"] { --page-w: 279.4mm; --page-h: 215.9mm; }
 }
 
 @media print {
+  /* The screen theme is dark; without this the page margins print dark when backgrounds are on. */
+  :root { color-scheme: light !important; }
   html, body { display: block !important; height: auto !important; min-height: 0 !important; overflow: visible !important; background: #fff !important; }
   /* Only the sheets print. */
   .bar, .chrome-rule, .notice, noscript, .form-col, .sheet-caption, dialog { display: none !important; }
