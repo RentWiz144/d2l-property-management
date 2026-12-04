@@ -110,6 +110,10 @@ const MODELS=[
  {id:'kling-2.6/image-to-video',label:'Kling 2.6 · image to video',kind:'video',ref:{k:'image_urls',max:1,req:true},opts:[{k:'duration',l:'Seconds',v:['5','10'],d:'5'},{k:'sound',l:'Sound',v:['true','false'],d:'true',bool:1}]},
  {id:'bytedance/seedance-2-fast',label:'Seedance 2 Fast · video (+ first frame)',kind:'video',ref:{k:'first_frame_url',max:1,single:1},opts:[{k:'aspect_ratio',l:'Aspect',v:['9:16','16:9','1:1','4:3','3:4','21:9','adaptive'],d:'9:16'},{k:'resolution',l:'Resolution',v:['480p','720p'],d:'720p'},{k:'duration',l:'Seconds',v:['5','8','10','15'],d:'5',int:1},{k:'generate_audio',l:'Audio',v:['true','false'],d:'true',bool:1}]},
  {id:'hailuo/2-3-image-to-video-pro',label:'Hailuo 2.3 Pro · image to video',kind:'video',ref:{k:'image_url',max:1,req:true,single:1},opts:[{k:'duration',l:'Seconds',v:['6','10'],d:'6'},{k:'resolution',l:'Resolution',v:['768P','1080P'],d:'768P'}]},
+ {id:'veo-3-1',label:'Veo 3.1 · video (text, frames or reference)',kind:'video',ref:{k:'image_urls',max:3},opts:[
+   {k:'model',l:'Tier',v:['veo3_fast','veo3_lite','veo3'],lab:{veo3_fast:'Fast',veo3_lite:'Lite',veo3:'Quality'},d:'veo3_fast'},
+   {k:'generation_type',l:'Mode',v:['AUTO','FIRST_AND_LAST_FRAMES_2_VIDEO','REFERENCE_2_VIDEO'],lab:{AUTO:'Text (or first frame if image)',FIRST_AND_LAST_FRAMES_2_VIDEO:'First + last frame',REFERENCE_2_VIDEO:'Reference images (8s)'},d:'AUTO'},
+   {k:'aspect_ratio',l:'Aspect',v:['9:16','16:9','Auto'],d:'9:16'},{k:'resolution',l:'Resolution',v:['720p','1080p','4k'],d:'720p'},{k:'duration',l:'Seconds',v:['4','6','8'],d:'8',int:1}]},
  {id:'wan/2-6-image-to-video',label:'Wan 2.6 · image to video',kind:'video',ref:{k:'image_urls',max:1,req:true},opts:[{k:'duration',l:'Seconds',v:['5','10','15'],d:'5'},{k:'resolution',l:'Resolution',v:['720p','1080p'],d:'1080p'}]},
 ];
 let D=null,HOME='',HDR='',DIR='',HIST=[],refs=[];
@@ -138,7 +142,7 @@ async function gate(d,msg){const g=$('#gate');g.hidden=false;g.textContent='';co
 
 function renderOpts(){const m=MODELS.find(x=>x.id===$('#model').value);const o=$('#opts');o.textContent='';
   for(const op of m.opts){const w=document.createElement('div');const l=document.createElement('label');l.className='f';l.htmlFor='o_'+op.k;l.textContent=op.l;
-    const s=document.createElement('select');s.id='o_'+op.k;op.v.forEach(v=>{const e=document.createElement('option');e.value=e.textContent=v;s.append(e)});s.value=op.d;w.append(l,s);o.append(w)}
+    const s=document.createElement('select');s.id='o_'+op.k;op.v.forEach(v=>{const e=document.createElement('option');e.value=v;e.textContent=op.lab?.[v]||v;s.append(e)});s.value=op.d;w.append(l,s);o.append(w)}
   $('#refBox').hidden=!m.ref;if(m.ref){$('#refLbl').textContent=`Reference image${m.ref.max>1?'s (up to '+m.ref.max+')':''}${m.ref.req?' · required':' · optional'}`;refs=refs.slice(0,m.ref.max);drawRefs()}
   try{localStorage.setItem('cz-model',m.id)}catch{}}
 function drawRefs(){const r=$('#refs');r.textContent='';refs.forEach((u,i)=>{const f=document.createElement('figure'),im=document.createElement('img'),b=document.createElement('button');
@@ -156,6 +160,14 @@ $('#gen').onclick=async()=>{const m=MODELS.find(x=>x.id===$('#model').value);con
   if(m.ref?.req&&!refs.length){$('#genErr').textContent='This model needs a reference image.';return}
   const input={prompt};for(const op of m.opts){const v=$('#o_'+op.k).value;input[op.k]=op.bool?v==='true':op.int?+v:v}
   if(m.ref&&refs.length)input[m.ref.k]=m.ref.single?refs[0].url:refs.map(r=>r.url);
+  if(m.id==='veo-3-1'){const err=t=>{$('#genErr').textContent=t};
+    if(input.generation_type==='AUTO'&&refs.length>2)return err('Text mode takes at most 1 image (as the first frame). For 3 images pick Reference images.');
+    if(input.generation_type==='AUTO')input.generation_type=refs.length?'FIRST_AND_LAST_FRAMES_2_VIDEO':'TEXT_2_VIDEO';
+    const gt=input.generation_type;
+    if(input.aspect_ratio==='Auto'&&(gt==='REFERENCE_2_VIDEO'||input.resolution!=='720p'))return err('Pick 16:9 or 9:16 for Reference mode and for 1080p or 4K.');
+    if(gt==='TEXT_2_VIDEO')delete input.image_urls;
+    if(gt==='FIRST_AND_LAST_FRAMES_2_VIDEO'&&!(refs.length>=1&&refs.length<=2))return err('First + last frame needs 1 or 2 images (first frame, then last frame).');
+    if(gt==='REFERENCE_2_VIDEO'){if(!refs.length)return err('Reference mode needs 1 to 3 images.');if(input.model==='veo3')return err('Reference mode works with Fast or Lite, not Quality.');if(input.duration!==8)return err('Reference mode only makes 8-second videos.')}}
   if(m.id.startsWith('hailuo')&&input.duration==='10'&&input.resolution==='1080P'){$('#genErr').textContent='Hailuo can’t do 10 seconds at 1080P. Pick 768P or 6 seconds.';return}
   $('#gen').disabled=true;
   try{const d=await api('POST','https://api.kie.ai/api/v1/jobs/createTask',{model:m.id,input});
@@ -166,11 +178,11 @@ function drawJobs(){const b=$('#jobs');b.textContent='';for(const j of jobs.valu
   const i=document.createElement('i');i.className=j.state==='success'?'ok':j.state==='fail'?'bad':'run';const t=document.createElement('span');t.textContent=`${j.model.label} — ${j.prompt.slice(0,80)}`;
   const s=document.createElement('span');s.style.whiteSpace='nowrap';s.textContent=j.state==='fail'?('failed: '+(j.err||'')).slice(0,60):`${j.state} · ${Math.round((Date.now()-j.t0)/1000)}s`;r.append(i,t,s);b.append(r)}}
 async function poll(id){const j=jobs.get(id);
-  for(let n=0;n<240;n++){await new Promise(r=>setTimeout(r,5000));
+  for(let n=0;n<(j.model.kind==='video'?360:240);n++){await new Promise(r=>setTimeout(r,5000));
     let d;try{d=await api('GET','https://api.kie.ai/api/v1/jobs/recordInfo?taskId='+encodeURIComponent(id))}catch(e){j.err=e.message;continue}
     j.state=d.state;drawJobs();
     if(d.state==='fail'){j.err=d.failMsg||d.failCode;jobs.delete(id);savePending();jobs.set(id,j);drawJobs();return}
-    if(d.state==='success'){let urls=[];try{urls=JSON.parse(d.resultJson).resultUrls||[]}catch{}
+    if(d.state==='success'){let urls=[];try{const r=JSON.parse(d.resultJson);urls=[r.data?.result_urls,r.data?.resultUrls,r.result_urls,r.resultUrls,r.info?.resultUrls].find(x=>Array.isArray(x)&&x.length)||[]}catch{}
       for(const [k,u] of urls.entries()){if(!/^https:\/\//.test(u))continue;const ext=(u.split('?')[0].match(/\.(png|jpe?g|webp|mp4|mov|webm)$/i)||[,j.model.kind==='video'?'mp4':'png'])[1];
         const file=`${DIR}/${new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')}-${id.slice(0,8)}-${k}.${ext}`;
         try{await exec(`curl -fsSgL -m 600 -o ${q(file)} ${q(u)}`,{timeout:620000});
@@ -178,7 +190,7 @@ async function poll(id){const j=jobs.get(id);
       await D.fs.writeFile(DIR+'/history.json',JSON.stringify(HIST,null,1)).catch(()=>{});
       D.notification?.show({body:`${j.model.label} finished (${d.creditsConsumed??'?'} credits).`}).catch(()=>{});
       setTimeout(()=>{jobs.delete(id);savePending();drawJobs()},8000);drawGal();credits();return}}
-  j.state='fail';j.err='timed out after 20 min';drawJobs()}
+  j.state='fail';j.err=`timed out after ${j.model.kind==='video'?30:20} min (check kie.ai logs, task ${id})`;drawJobs()}
 
 function savePending(){const p=[...jobs.values()].filter(j=>j.state!=='success'&&j.state!=='fail').map(j=>({id:j.id,model:j.model.id,prompt:j.prompt,t0:j.t0}));D.fs.writeFile(HOME+'/.chozen/studio-pending.json',JSON.stringify(p)).catch(()=>{})}
 const shown=new Map();

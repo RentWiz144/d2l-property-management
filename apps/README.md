@@ -8,7 +8,7 @@ build apps that save you time.
 | App | Folder | Replaces / does | Permissions |
 |---|---|---|---|
 | ChoZen Cleaner | `cleaner/` | Clears user caches, temp files older than 3 days and logs older than 14 days; quits apps you pick; shows a health strip. **Shows the full list and waits for your confirm before doing anything.** Items go to the Trash, not deleted. | full-access, notifications |
-| ChoZen Studio | `studio/` | Higgsfield replacement. Calls models directly through kie.ai (Nano Banana / Pro / Edit, Seedream 4.5, Flux 2 Pro, Kling 2.6, Seedance 2 Fast, Hailuo 2.3 Pro, Wan 2.6). Includes the **ChoZen layers** panel, which builds prompts with `src/` (the 8-layer scene engine). | full-access, notifications |
+| ChoZen Studio | `studio/` | Higgsfield replacement. Calls models directly through kie.ai (Nano Banana / Pro / Edit, Seedream 4.5, Flux 2 Pro, Kling 2.6, Veo 3.1 Fast/Lite/Quality, Seedance 2 Fast, Hailuo 2.3 Pro, Wan 2.6). Includes the **ChoZen layers** panel, which builds prompts with `src/` (the 8-layer scene engine). | full-access, notifications |
 | ChoZen Time | `timetracker/` | Screenshot plus frontmost-app log every N minutes, with a menu-bar pause switch and a weekly summary to paste into Claude. | full-access, menu-bar |
 | ChoZen Post Desk | `postiz/` | Desktop front end for your self-hosted Postiz: channels, 14-day run sheet, compose and schedule to many channels in one request. | full-access |
 
