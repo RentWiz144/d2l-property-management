@@ -9,7 +9,7 @@ import { inspect } from 'node:util';
 import { mkdtemp, mkdir, writeFile, symlink, rm } from 'node:fs/promises';
 
 import { handle as configHandle } from '../api/config.js';
-import { handle as flatHandle } from '../api/flat.js';
+import { handle as flatHandle, flatPrompt } from '../api/flat.js';
 import { handle as taskHandle } from '../api/task.js';
 import { handle as analyzeHandle } from '../api/analyze.js';
 import { handle as measureHandle } from '../api/measure.js';
@@ -68,7 +68,7 @@ test('config reports ai false without key', async () => {
   assert.equal(r.status, 200);
   assert.equal(r.json.ai, false);
   assert.equal(r.json.passcodeRequired, false);
-  assert.equal(r.json.flatCostNote, 'about 8 credits per drawing at 2K; check kie.ai for the current price');
+  assert.equal(r.json.flatCostNote, 'about 12 credits per drawing at 2K (measured 2026-12-04); check kie.ai for the current price');
   const on = await configHandle({}, { fetch: fakeFetch(() => ({})), env: { KIE_API_KEY: 'k', TECHPACK_PASSCODE: 'p' } });
   assert.deepEqual([on.json.ai, on.json.passcodeRequired], [true, true]);
 });
@@ -536,7 +536,7 @@ test('refused route answers 401 through the handler before reading the body', as
 
 test('config reports why AI is blocked', async () => {
   const cfg = async (e) => (await configHandle({}, { fetch: fakeFetch(() => ({})), env: e })).json;
-  assert.deepEqual(await cfg({ KIE_API_KEY: 'k' }), { ai: false, passcodeRequired: false, aiBlockedReason: NO_PASSCODE, flatCostNote: 'about 8 credits per drawing at 2K; check kie.ai for the current price' });
+  assert.deepEqual(await cfg({ KIE_API_KEY: 'k' }), { ai: false, passcodeRequired: false, aiBlockedReason: NO_PASSCODE, flatCostNote: 'about 12 credits per drawing at 2K (measured 2026-12-04); check kie.ai for the current price' });
   assert.deepEqual([(await cfg({ KIE_API_KEY: 'k', TECHPACK_PASSCODE: '' })).ai, (await cfg({ KIE_API_KEY: 'k', TECHPACK_PASSCODE: '' })).aiBlockedReason], [false, NO_PASSCODE]);
   const local = await cfg({ KIE_API_KEY: 'k', TECHPACK_LOCAL: '1' });
   assert.deepEqual([local.ai, local.passcodeRequired, local.aiBlockedReason], [true, false, null]);
@@ -930,4 +930,33 @@ test('nothing written to the console carries the key', async () => {
   assert.ok(lines.length >= 2, 'expected the unexpected errors to be logged');
   for (const line of lines) assert.equal(line.includes(KEY), false, line.slice(0, 200));
   for (const b of bodies) assert.equal(b.includes(KEY), false, b.slice(0, 200));
+});
+
+// R3: the first real drawings lost the garment's own lettering because the prompt said "no text".
+test('flat prompt keeps the garment\'s own lettering and artwork, forbids added annotations, and differs front to back', () => {
+  const front = flatPrompt('front', 'dress');
+  const back = flatPrompt('back', 'dress');
+  for (const p of [front, back]) {
+    // keep what is on the garment, as outlines, where it is
+    assert.match(p, /keep the garment's own lettering, logos, artwork, trims, stripes and fringe/i);
+    assert.match(p, /clean outlines/i);
+    assert.match(p, /true positions?/i);
+    // add nothing of its own
+    assert.match(p, /add no labels, annotations, dimensions, arrows or captions of your own/i);
+    assert.match(p, /no model/i);
+    assert.match(p, /no hanger/i);
+    assert.match(p, /no shading/i);
+    assert.match(p, /pure white background/i);
+    assert.match(p, /dress/);
+    // the old wording told the model to drop all text, lettering on the garment included
+    assert.doesNotMatch(p, /\bno text\b/i);
+  }
+  assert.match(front, /front view/);
+  assert.match(back, /back view/);
+  assert.notEqual(front.replace(/front/g, 'back'), back, 'the back prompt says more than the word "back"');
+  // a back photo is often a person wearing the garment, or taken at an angle
+  assert.match(back, /person wearing the garment or an angled view/i);
+  assert.match(back, /garment alone, flat and straight-on from the back/i);
+  assert.doesNotMatch(front, /straight-on from the back/i);
+  assert.match(flatPrompt('front', ''), /the garment in this photo/);
 });

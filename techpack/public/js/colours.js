@@ -21,7 +21,11 @@ function decode(dataUrl) {
   });
 }
 
-/** Up to `k` dominant colours of a stored image: [{hex, share}], biggest first. */
+/**
+ * Up to `k` dominant colours of a stored image: [{hex, share}], biggest first. One more entry
+ * {hex, share, accent: true} follows when a small patch of a strong colour (a contrast band,
+ * piping) is there that is none of the dominant ones.
+ */
 export async function detectColours(image, k = DETECT_CATEGORIES.length) {
   if (!isImage(image)) throw new Error('Add a front photo in Garment photos first.');
   const img = await decode(image.dataUrl);
@@ -35,17 +39,22 @@ export async function detectColours(image, k = DETECT_CATEGORIES.length) {
   if (!ctx) throw new Error('This browser could not read the photo.');
   ctx.imageSmoothingEnabled = false; // blending neighbours would invent in-between colours
   ctx.drawImage(img, 0, 0, w, hgt);
-  const found = dominantColours(ctx.getImageData(0, 0, w, hgt).data, w, hgt, k + 4);
-  const kept = found.filter((c, i) => i === 0 || c.share >= MIN_SHARE).slice(0, k);
-  return kept;
+  return dominantColours(ctx.getImageData(0, 0, w, hgt).data, w, hgt, k, { minShare: MIN_SHARE, accent: true });
 }
 
-/** Detected colours -> colour rows: fixed categories in order, nearest reference code + " approx.". */
+/**
+ * Detected colours -> colour rows: fixed categories in order, nearest reference code + " approx.".
+ * An accent entry is always the row "Accent"; with one, at most three dominant colours come before it.
+ */
 export function colourRows(found) {
-  return (found || []).slice(0, DETECT_CATEGORIES.length).map((c, i) => {
+  const all = (found || []).filter((c) => c && typeof c === 'object');
+  const accent = all.find((c) => c.accent === true);
+  const main = all.filter((c) => c.accent !== true).slice(0, DETECT_CATEGORIES.length - (accent ? 1 : 0));
+  const row = (c, category) => {
     const ref = nearestRef(c.hex, COLOUR_REF); // null when the list is empty or the colour unreadable
-    return { category: DETECT_CATEGORIES[i], code: `${ref ? ref.code : 'No close match'} approx.`, hex: c.hex };
-  });
+    return { category, code: `${ref ? ref.code : 'No close match'} approx.`, hex: c.hex };
+  };
+  return [...main.map((c, i) => row(c, DETECT_CATEGORIES[i])), ...(accent ? [row(accent, 'Accent')] : [])];
 }
 
 // What the last detection said, per pack, so it is still there after the section is rebuilt.

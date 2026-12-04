@@ -1226,3 +1226,58 @@ test('G7 draftPrices lists the drafts that hold a typed price for a colourway, w
   assert.deepEqual(draftPrices(null, 'blk'), { orders: [] });
   assert.equal(draftUnits(p, { colourwayId: 'blk' }).units, 0, 'no quantities in a draft, yet a price is there to lose');
 });
+
+// R4: a thin band of a strong colour on a dark garment is too small to be a dominant colour.
+function garmentPixels(parts, size = 200) {
+  // parts: [[share of the garment, [r, g, b]], ...]; the garment is the middle half of a white picture.
+  const px = new Uint8ClampedArray(size * size * 4).fill(255);
+  const from = Math.floor(size * size / 4);
+  const garment = Math.floor(size * size / 2);
+  let at = from;
+  for (const [share, rgb] of parts) {
+    const n = Math.round(garment * share);
+    for (let i = 0; i < n; i++, at++) px.set([...rgb, 255], at * 4);
+  }
+  assert.equal(at, from + garment, 'the parts fill the garment');
+  return px;
+}
+test('dominantColours: a small strongly saturated patch is reported as the accent', () => {
+  const px = garmentPixels([[0.97, [12, 12, 14]], [0.02, [58, 60, 64]], [0.01, [0x10, 0x30, 0xe0]]]);
+  const found = dominantColours(px, 200, 200, 4, { minShare: 0.02, accent: true });
+  assert.deepEqual(found.map((c) => c.hex), ['#0c0c0e', '#3a3c40', '#1030e0']);
+  assert.deepEqual(found.map((c) => !!c.accent), [false, false, true]);
+  assert.ok(Math.abs(found[2].share - 0.01) < 1e-9);
+  assert.ok(!('accent' in found[0]), 'dominant colours carry no accent key');
+  const [l, a, b] = hexToLab(found[2].hex);
+  assert.ok(b < -60 && Math.hypot(a, b) > 50 && l > 20, 'the accent is the blue');
+  // callers that do not ask get what they always got
+  assert.ok(dominantColours(px, 200, 200, 4, { minShare: 0.02 }).every((c) => !c.accent));
+  assert.deepEqual(dominantColours(px, 200, 200).map((c) => Object.keys(c)), [['hex', 'share'], ['hex', 'share'], ['hex', 'share']]);
+  // 0.3% of the garment is enough; less is noise
+  const thin = garmentPixels([[0.997, [12, 12, 14]], [0.003, [0x10, 0x30, 0xe0]]]);
+  assert.deepEqual(dominantColours(thin, 200, 200, 4, { minShare: 0.02, accent: true }).map((c) => [c.hex, !!c.accent]), [['#0c0c0e', false], ['#1030e0', true]]);
+  const speck = garmentPixels([[0.998, [12, 12, 14]], [0.002, [0x10, 0x30, 0xe0]]]);
+  assert.deepEqual(dominantColours(speck, 200, 200, 4, { minShare: 0.02, accent: true }), [{ hex: '#0c0c0e', share: 0.998 }]);
+});
+test('dominantColours: no accent without a saturated region, at most one, and never a shade of a dominant colour', () => {
+  const grey = garmentPixels([[0.97, [12, 12, 14]], [0.02, [58, 60, 64]], [0.01, [150, 150, 152]]]);
+  const g = dominantColours(grey, 200, 200, 4, { minShare: 0.02, accent: true });
+  assert.deepEqual(g.map((c) => c.hex), ['#0c0c0e', '#3a3c40']);
+  assert.ok(g.every((c) => !c.accent));
+  // two saturated patches: only the more common one
+  const two = garmentPixels([[0.97, [12, 12, 14]], [0.02, [0x10, 0x30, 0xe0]], [0.01, [220, 20, 30]]]);
+  const t = dominantColours(two, 200, 200, 4, { minShare: 0.05, accent: true });
+  assert.deepEqual(t.map((c) => [c.hex, !!c.accent]), [['#0c0c0e', false], ['#1030e0', true]]);
+  // a saturated garment: a slightly different shade of its main colour is not an accent
+  const red = garmentPixels([[0.99, [200, 0, 0]], [0.01, [214, 18, 12]]]);
+  assert.ok(dominantColours(red, 200, 200, 4, { minShare: 0.02, accent: true }).every((c) => !c.accent));
+  // a saturated colour that is already one of the dominant colours is not repeated
+  const big = garmentPixels([[0.7, [12, 12, 14]], [0.3, [0x10, 0x30, 0xe0]]]);
+  assert.deepEqual(dominantColours(big, 200, 200, 4, { minShare: 0.02, accent: true }).map((c) => [c.hex, !!c.accent]), [['#0c0c0e', false], ['#1030e0', false]]);
+  // the accent's shades are counted together
+  const shaded = garmentPixels([[0.99, [12, 12, 14]], [0.002, [0x10, 0x30, 0xe0]], [0.002, [0x18, 0x38, 0xd0]], [0.006, [10, 10, 12]]]);
+  const sh = dominantColours(shaded, 200, 200, 4, { minShare: 0.02, accent: true });
+  assert.equal(sh.length, 2); assert.equal(sh[1].accent, true); assert.ok(Math.abs(sh[1].share - 0.004) < 1e-9);
+  assert.deepEqual(dominantColours(new Uint8ClampedArray(400).fill(255), 10, 10, 4, { accent: true }), [{ hex: '#ffffff', share: 1 }]);
+  assert.deepEqual(dominantColours(new Uint8ClampedArray(0), 0, 0, 4, { accent: true }), []);
+});

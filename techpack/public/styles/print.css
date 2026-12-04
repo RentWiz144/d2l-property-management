@@ -152,10 +152,14 @@ body[data-paper="Letter"] { --page-w: 279.4mm; --page-h: 215.9mm; }
 .cover-tag { margin-top: 8mm !important; padding-top: 3mm; border-top: 0.5mm solid #000; font-size: 10pt; font-weight: 700; letter-spacing: 0.2em; }
 .cover-rev { font-size: 8pt; }
 .cover-product { font-size: 7pt; letter-spacing: 0.1em; text-transform: uppercase; color: #444; }
+/* Front and back sit in two boxes of one size (2:3, the usual garment photo), whatever shape
+   each photo is. A photo is fitted whole inside its box, never cropped or stretched, so the
+   pair always ends at the sheet's right margin. */
 .cover-photos { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6mm; align-items: center; }
 .cover-photo { text-align: center; min-width: 0; }
-.cover-photo img { max-width: 100%; max-height: 150mm; margin: 0 auto; object-fit: contain; }
-.cover-photo .doc-box { min-height: 110mm; }
+.cover-photo img, .cover-photo .doc-box { width: 100%; height: auto; aspect-ratio: 2 / 3; }
+.cover-photo img { object-fit: contain; object-position: center; }
+.cover-photo .doc-box { min-height: 0; }
 
 @page { size: A4 landscape; margin: 10mm; }
 

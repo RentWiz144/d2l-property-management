@@ -124,10 +124,18 @@ The one `KIE_API_KEY` is used for both.
 ### What AI costs and sends
 
 - Every AI action uses paid credits on your kie.ai account, and the page asks before each one, every time.
-- For a flat, the page also tells you the estimated cost.
+- For a flat, the page also tells you the estimated cost: about 12 credits per drawing at 2K (measured 2026-12-04). Check kie.ai for the current price.
 - Photos you use with AI are sent to kie.ai. They are stored temporarily on kie.ai's hosting so its models can read them.
 - While an AI request is running there is a **Cancel** button. A request that gets no answer stops by itself after about a minute and a half.
 - Think before sending photos of people. That is your decision.
+
+### If the AI buttons say the service cannot be reached
+
+On a network that requires an HTTP proxy (some offices and cloud machines), Node does not use the proxy by itself.
+Start the server with `NODE_USE_ENV_PROXY=1` (Node 22.21 or newer):
+`NODE_USE_ENV_PROXY=1 KIE_API_KEY=your-key npm run techpack`
+
+On an ordinary home or office connection you do not need this.
 
 ### A passcode
 
@@ -149,7 +157,7 @@ Treat these as a first draft and check each one before it goes to a factory:
 
 ## Not yet proven
 
-- The AI features have only been tested against a stand-in service. They have not yet been run against kie.ai itself.
+- AI flats have been run against kie.ai itself (2026-12-04) and work. Garment details, auto-labelled points and the measurement finder have only been tested against a stand-in service: kie.ai's photo-reading models were unavailable on the day of testing.
 - Only Chrome has been tested. Edge and Safari should work but have not been checked.
 
 ## Putting it online (owner's decision)

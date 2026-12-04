@@ -3,14 +3,23 @@
 import { requireImage } from './_http.js';
 import { route, runAi, uploadImage, createImageTask, garmentTypeOrThrow, viewOrThrow } from './_kie.js';
 
+// Wording checked against real drawings (2026-12-04): a plain "no text" made the model drop
+// the garment's own lettering and logos, so what belongs to the garment and what the model
+// must not add are said separately.
 export function flatPrompt(view, garmentType) {
   const garment = garmentType || 'garment';
   return [
-    `Redraw the ${garment} in this photo as a clean black line technical flat drawing on pure white, ${view} view.`,
+    `Redraw the ${garment} in this photo as a clean black line technical flat drawing, ${view} view.`,
     'A fashion tech pack flat: the garment laid flat and symmetrical, seen straight on, drawn in even black outlines.',
-    'No shading, no colour, no grey fill, no text, no labels, no measurements, no arrows, no model, no body, no hanger, no background.',
+    // A back photo is usually someone wearing the garment, half turned.
+    view === 'back'
+      ? 'This is the back of the garment. If the photo shows a person wearing the garment or an angled view, draw the garment alone, flat and straight-on from the back, and nothing of its front.'
+      : 'If a person is wearing the garment, draw the garment alone.',
     'Keep the same proportions and every seam, pocket, zip and panel of the photographed garment.',
+    "Keep the garment's own lettering, logos, artwork, trims, stripes and fringe, drawn as clean outlines in their true positions.",
     'Do not add, remove or move any feature. Show stitching as fine dashed lines.',
+    'Add no labels, annotations, dimensions, arrows or captions of your own.',
+    'No model, no body, no hanger, no shading, no colour, no grey fill, pure white background.',
   ].join(' ');
 }
 

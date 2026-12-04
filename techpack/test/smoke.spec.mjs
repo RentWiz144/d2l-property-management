@@ -310,7 +310,7 @@ export const checks = [
 // ---- Task 4: dimension lines, markers, flats, AI wiring, colour detection ---------------
 // Every /api/* call below is answered here by page.route. Nothing reaches the AI service.
 
-const COST_NOTE = 'about 8 credits per drawing at 2K; check kie.ai for the current price';
+const COST_NOTE = 'about 12 credits per drawing at 2K (measured 2026-12-04); check kie.ai for the current price';
 const AI_ON = { ai: true, passcodeRequired: false, flatCostNote: COST_NOTE, aiBlockedReason: null };
 const SEND_NOTICE = 'This sends the photo to the AI service (kie.ai) to be processed. Continue?';
 // F6: asked before every paid AI action that sends a photo, each time (flats keep their own cost question).
@@ -3073,6 +3073,141 @@ checks.push(
     }
   } },
 );
+
+// ---- R1: the cover sheet keeps both photos inside the sheet, whatever their shape ----------
+
+/** Where the cover's content box and its two photos sit in print media, in px, plus how each photo is fitted. */
+async function coverBoxes(page) {
+  await page.emulateMedia({ media: 'print' });
+  try {
+    return await page.$eval('[data-page="cover"]', (sheet) => {
+      const cs = getComputedStyle(sheet);
+      const r = sheet.getBoundingClientRect();
+      const content = {
+        left: r.left + parseFloat(cs.paddingLeft), right: r.right - parseFloat(cs.paddingRight),
+        top: r.top + parseFloat(cs.paddingTop), bottom: r.bottom - parseFloat(cs.paddingBottom),
+      };
+      const photos = [...sheet.querySelectorAll('[data-photo]')].map((img) => {
+        const b = img.getBoundingClientRect();
+        const ratio = img.naturalWidth / img.naturalHeight;
+        // The picture as drawn inside its box under object-fit: contain.
+        const drawnW = Math.min(b.width, b.height * ratio);
+        return {
+          side: img.dataset.photo, left: b.left, right: b.right, top: b.top, bottom: b.bottom, w: b.width, h: b.height,
+          fit: getComputedStyle(img).objectFit, ratio, drawnW, drawnH: drawnW / ratio,
+          sheetOverflow: getComputedStyle(sheet).overflow,
+        };
+      });
+      return { content, photos, sheetWidth: r.width, pageWidth: document.documentElement.clientWidth };
+    });
+  } finally {
+    await page.emulateMedia({ media: null });
+  }
+}
+
+const COVER_SHAPES = [
+  ['portrait 2:3 back beside a 4:5 front (the real run)', [1280, 1600], [1067, 1600]],
+  ['two portrait 2:3 photos', [1067, 1600], [1067, 1600]],
+  ['square beside landscape', [1200, 1200], [1600, 1000]],
+  ['landscape beside portrait 2:3', [1600, 900], [1067, 1600]],
+];
+
+checks.push({ name: 'R1 on the printed cover both photos lie inside the sheet with equal margins, uncropped and undistorted, for portrait, square and landscape photos on A4 and Letter', async fn(ctx) {
+  const { open, context, problems } = await freshContext(ctx);
+  try {
+    const page = await open();
+    for (const paper of ['A4', 'Letter']) {
+      for (const [what, front, back] of COVER_SHAPES) {
+        const pack = packWith({ name: `Cover ${paper} ${front.join('x')} ${back.join('x')}`, sizes: ['S', 'M', 'L'], rows: 2, paper });
+        pack.photos = { front: PNG_URL(front[0], front[1], [20, 20, 24]), back: PNG_URL(back[0], back[1], [60, 60, 70]) };
+        await importPack(page, pack);
+        await setPaper(page, paper);
+        await page.waitForFunction(() => {
+          const imgs = [...document.querySelectorAll('[data-page="cover"] [data-photo]')];
+          return imgs.length === 2 && imgs.every((i) => i.complete && i.naturalWidth > 0);
+        });
+        const { content, photos } = await coverBoxes(page);
+        const tag = `${paper}, ${what}`;
+        assert.equal(photos.length, 2, `${tag}: two photos on the cover`);
+        const [f, b] = photos;
+        for (const ph of photos) {
+          assert.ok(ph.left >= content.left - 0.6 && ph.right <= content.right + 0.6,
+            `${tag}: the ${ph.side} photo spans ${Math.round(ph.left)}..${Math.round(ph.right)}px, the sheet's content box ${Math.round(content.left)}..${Math.round(content.right)}px`);
+          assert.ok(ph.top >= content.top - 0.6 && ph.bottom <= content.bottom + 0.6,
+            `${tag}: the ${ph.side} photo spans ${Math.round(ph.top)}..${Math.round(ph.bottom)}px top to bottom, the content box ${Math.round(content.top)}..${Math.round(content.bottom)}px`);
+          assert.equal(ph.fit, 'contain', `${tag}: the ${ph.side} photo is fitted whole (object-fit)`);
+          assert.ok(ph.drawnW > 40 && ph.drawnH > 40, `${tag}: the ${ph.side} photo is drawn at a readable size (${Math.round(ph.drawnW)}x${Math.round(ph.drawnH)}px)`);
+          assert.ok(Math.abs(ph.drawnW / ph.drawnH - ph.ratio) < 0.01, `${tag}: the ${ph.side} photo keeps its proportions`);
+        }
+        assert.ok(near(f.w, b.w, 0.6) && near(f.h, b.h, 0.6), `${tag}: the two photo boxes are the same size (${Math.round(f.w)}x${Math.round(f.h)} and ${Math.round(b.w)}x${Math.round(b.h)}px)`);
+        assert.ok(f.right <= b.left + 0.6, `${tag}: the photos do not overlap`);
+        // The right-hand box ends where the sheet's content ends: the same margin right as left.
+        assert.ok(near(b.right, content.right, 0.6), `${tag}: the back photo's box ends ${Math.round(content.right - b.right)}px short of the right margin`);
+        await expectPaged(page, paper);
+      }
+    }
+    await page.emulateMedia({ media: 'print' });
+    await page.locator('[data-page="cover"]').screenshot({ path: path.join(ctx.outDir, 'r1-cover-print.png') });
+    await page.emulateMedia({ media: null });
+    assert.deepEqual(problems, []);
+  } finally {
+    await context.close();
+  }
+} });
+
+// ---- R4: a thin band of a strong colour on a dark garment is found as the accent -----------
+
+checks.push({ name: 'R4 auto-colours on a black garment with a thin royal-blue band above the hem adds the blue as "Accent"; a garment with no strong colour gets no accent row', async fn(ctx) {
+  const { open, context, problems } = await freshContext(ctx);
+  try {
+    const page = await open();
+    const serverCalls = [];
+    page.on('request', (r) => { if (new URL(r.url()).pathname.startsWith('/api/') && !r.url().endsWith('/api/config')) serverCalls.push(r.url()); });
+    // A black dress on white, a charcoal panel, and (when asked) a blue band about 1% of the garment.
+    const photo = (band) => page.evaluate((withBand) => {
+      const w = 1200; const h = 1500;
+      const c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      const g = c.getContext('2d');
+      g.fillStyle = '#ffffff'; g.fillRect(0, 0, w, h);
+      g.fillStyle = '#0c0c0e'; g.fillRect(360, 150, 480, 1200);
+      g.fillStyle = '#3a3c40'; g.fillRect(480, 300, 240, 120);
+      if (withBand) { g.fillStyle = '#1030e0'; g.fillRect(360, 1260, 480, 15); }
+      return { dataUrl: c.toDataURL('image/png'), w, h };
+    }, band);
+    const rows = async () => {
+      const n = await page.locator('[data-testid^="colour-0-"][data-testid$="-code"]').count();
+      const out = [];
+      for (let j = 0; j < n; j++) out.push({ category: await page.inputValue(tid(`colour-0-${j}-category`)), code: await page.inputValue(tid(`colour-0-${j}-code`)), hex: await page.inputValue(tid(`colour-0-${j}-hex`)) });
+      return out;
+    };
+
+    const banded = packWith({ name: 'Banded Dress', sizes: ['S', 'M', 'L'], rows: 1 });
+    banded.photos.front = await photo(true);
+    await importPack(page, banded);
+    await page.click(tid('auto-colours'));
+    await page.waitForSelector(tid('colour-0-0-code'));
+    const found = await rows();
+    assert.deepEqual(found.map((r) => r.category), ['Main body', 'Secondary', 'Accent'], JSON.stringify(found));
+    assert.equal(found[0].hex, '#0c0c0e');
+    assert.equal(found[1].hex, '#3a3c40');
+    assert.equal(found[2].hex, '#1030e0', 'the accent is the blue band');
+    assert.match(found[2].code, /^CZ-\S*(BLUE|ROYAL|COBALT)\S* approx\.$/i, `the accent's code is a blue: ${found[2].code}`);
+    assert.match(await page.textContent(tid('colours-status')), /^Found 3 colours in the front photo\./);
+
+    const plain = packWith({ name: 'Plain Dress', sizes: ['S', 'M', 'L'], rows: 1 });
+    plain.photos.front = await photo(false);
+    await importPack(page, plain);
+    await page.click(tid('auto-colours'));
+    await page.waitForSelector(tid('colour-0-0-code'));
+    const none = await rows();
+    assert.deepEqual(none.map((r) => [r.category, r.hex]), [['Main body', '#0c0c0e'], ['Secondary', '#3a3c40']], JSON.stringify(none));
+    assert.deepEqual(serverCalls, [], 'colour detection made a server call');
+    assert.deepEqual(problems, []);
+  } finally {
+    await context.close();
+  }
+} });
 
 checks.push({ name: 'no console or page errors during the run', async fn({ errors }) {
   assert.deepEqual(errors, []);

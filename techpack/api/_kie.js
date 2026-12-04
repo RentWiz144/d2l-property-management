@@ -16,7 +16,7 @@ const LONG_MS = 50_000; // one vision reply; hosted functions stop at 60 s
 const MAX_RESULT_BYTES = 3_000_000;
 
 export const GARMENT_TYPES = ['jacket', 'hoodie', 't-shirt', 'shirt', 'sweater', 'dress', 'skirt', 'pants', 'shorts'];
-export const FLAT_COST_NOTE = 'about 8 credits per drawing at 2K; check kie.ai for the current price';
+export const FLAT_COST_NOTE = 'about 12 credits per drawing at 2K (measured 2026-12-04); check kie.ai for the current price';
 
 const UNREACHABLE = 'Could not reach the AI service. Check the connection and try again.';
 const TOO_SLOW = 'The AI service took too long to answer. Try again.';

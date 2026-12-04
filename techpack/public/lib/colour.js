@@ -53,8 +53,13 @@ const MAX_CANDIDATES = 48;
  * Returns up to k entries [{hex, share}] sorted by share (share of the counted pixels).
  * If ignoring the background leaves nothing but the image does have opaque pixels (a white
  * garment on white), the single most common opaque colour is returned with share 1.
+ *
+ * opts.minShare: colours after the first need at least this share to count as dominant.
+ * opts.accent: when true, one more entry {hex, share, accent: true} may follow the dominant
+ *   ones: the most common strongly saturated colour that is clearly not one of them and
+ *   covers at least 0.3% of the counted pixels, such as a thin contrast band or piping.
  */
-export function dominantColours(rgbaBytes, width, height, k = 4) {
+export function dominantColours(rgbaBytes, width, height, k = 4, opts = {}) {
   const data = rgbaBytes || [];
   const end = Math.min(data.length - (data.length % 4), Math.max(0, Math.floor(width) * Math.floor(height)) * 4 || 0);
   const count = Math.max(0, Math.floor(Number(k)) || 0);
@@ -90,10 +95,51 @@ export function dominantColours(rgbaBytes, width, height, k = 4) {
     if (g) { g.n += bk.n; g.r += bk.r; g.g += bk.g; g.b += bk.b; }
     else groups.push({ ...bk, lab });
   }
-  return groups
+  const minShare = Number(opts && opts.minShare) > 0 ? Number(opts.minShare) : 0;
+  const entry = (g) => ({ hex: rgbToHex(g.r / g.n, g.g / g.n, g.b / g.n), share: g.n / total });
+  const dominant = groups
     .sort((a, b) => b.n - a.n)
-    .slice(0, count)
-    .map((g) => ({ hex: rgbToHex(g.r / g.n, g.g / g.n, g.b / g.n), share: g.n / total }));
+    .filter((g, i) => i === 0 || g.n / total >= minShare)
+    .slice(0, count);
+  const out = dominant.map(entry);
+  if (opts && opts.accent === true && count) {
+    const accent = accentGroup(buckets, total, dominant);
+    if (accent) out.push({ ...entry(accent), accent: true });
+  }
+  return out;
+}
+
+// An accent is "strongly saturated": at least this far from grey in Lab (chroma). Skin, tan,
+// navy and denim stay below it; royal blue, red, orange, bright green are well above.
+const ACCENT_CHROMA = 50;
+// Shades of the accent (a band in light and in shadow) within this distance are one colour.
+const ACCENT_MERGE = 20;
+// The accent has to differ from every dominant colour by more than this.
+const ACCENT_DISTANCE = 25;
+const ACCENT_MIN_SHARE = 0.003;
+
+/** The most common strongly saturated colour that is none of `dominant`, or null. */
+function accentGroup(buckets, total, dominant) {
+  // Every bucket is looked at, not only the largest: a thin band is made of small ones.
+  const vivid = [];
+  for (const bk of buckets.values()) {
+    const lab = rgbToLab([bk.r / bk.n, bk.g / bk.n, bk.b / bk.n]);
+    if (Math.hypot(lab[1], lab[2]) >= ACCENT_CHROMA) vivid.push({ ...bk, lab });
+  }
+  vivid.sort((a, b) => b.n - a.n);
+  const groups = [];
+  for (const bk of vivid.slice(0, MAX_CANDIDATES * 4)) {
+    const g = groups.find((x) => deltaE(x.lab, bk.lab) < ACCENT_MERGE);
+    if (g) { g.n += bk.n; g.r += bk.r; g.g += bk.g; g.b += bk.b; }
+    else groups.push({ ...bk });
+  }
+  groups.sort((a, b) => b.n - a.n);
+  for (const g of groups) {
+    if (g.n / total < ACCENT_MIN_SHARE) break;
+    const lab = rgbToLab([g.r / g.n, g.g / g.n, g.b / g.n]);
+    if (dominant.every((d) => deltaE(rgbToLab([d.r / d.n, d.g / d.n, d.b / d.n]), lab) > ACCENT_DISTANCE)) return g;
+  }
+  return null;
 }
 
 /** Closest reference colour: {code, name, hex, distance}; null if hex is invalid or ref is empty. */
