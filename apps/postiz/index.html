@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ChoZen Post Desk</title>
+<script type="application/json" id="claude-artifacts-manifest">{"permissions": ["full-access"]}</script>
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;800&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a publishing desk. Short labels and clear states.
+   IDEA: a newsroom run sheet. Each day is a column of slotted posts, and the composer is the copy desk.
+   PICTURE: the 14-day run sheet of scheduled posts, coloured by state.
+   COLOUR and TYPE: plum #2a0f2e, hot pink #ff5c8a, white; Sora for headings, Inter for body.
+   LAYOUT: composer on the left, run sheet on the right; stacks below 860px. */
+:root{color-scheme:light dark;--bg:light-dark(#fbf7fb,#160818);--ink:light-dark(#1d0b20,#f7eef8);--mute:light-dark(#6f5a72,#b39db6);--pl:#2a0f2e;--pk:#ff5c8a;--card:light-dark(#fff,#24102a);--line:light-dark(#e8dbe9,#3a1d40)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+header{app-region:drag;background:var(--pl);color:#fff;padding:40px max(4vw,16px) 16px;display:flex;justify-content:space-between;align-items:end;gap:12px;flex-wrap:wrap}
+header h1{margin:0;font:800 34px/1.05 Sora,sans-serif}header h1 span{color:var(--pk)}
+header .r{app-region:no-drag;display:flex;gap:8px;flex-wrap:wrap}
+header button{background:transparent;color:#fff;border-color:#ffffff66}
+.wrap{display:grid;grid-template-columns:minmax(300px,420px) minmax(0,1fr);gap:22px;padding:20px max(4vw,16px) 40px}
+@media(max-width:860px){.wrap{grid-template-columns:minmax(0,1fr)}}
+.p{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:16px}
+h2{margin:0 0 10px;font:600 18px Sora,sans-serif}
+label.f{display:block;font-weight:600;font-size:13px;color:var(--mute);margin:12px 0 4px}
+textarea,input[type=text],input[type=password],input[type=datetime-local],select{width:100%;font:16px Inter,sans-serif;padding:10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);min-height:44px}
+textarea{min-height:140px;resize:vertical}
+button{font:600 15px Inter,sans-serif;min-height:44px;padding:0 14px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+button.go{background:var(--pk);border-color:var(--pk);color:#1d0b20}
+button:disabled{opacity:.5;cursor:default}
+button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:3px solid var(--pk);outline-offset:2px}
+.chs{display:grid;gap:6px}
+.ch{display:flex;gap:10px;align-items:center;padding:6px 8px;border:1px solid var(--line);border-radius:6px}
+.ch.off{opacity:.5}.ch input{width:20px;height:20px;accent-color:var(--pk)}
+.ch small{color:var(--mute);margin-left:auto;font-size:12px}
+.av{width:28px;height:28px;border-radius:50%;background:var(--pl);color:#fff;display:grid;place-items:center;font:600 12px Sora,sans-serif;flex:none}
+.seg{display:flex;gap:0;border:1px solid var(--line);border-radius:6px;overflow:hidden}.seg button{border:0;border-radius:0;flex:1}.seg button.on{background:var(--pl);color:#fff}
+.cnt{font-size:12px;color:var(--mute);text-align:right;font-variant-numeric:tabular-nums}
+.days{display:grid;gap:14px}
+.d h3{margin:0 0 6px;font:600 15px Sora,sans-serif;color:var(--mute)}
+.post{display:grid;grid-template-columns:56px minmax(0,1fr) auto;gap:10px;align-items:start;padding:10px;border:1px solid var(--line);border-left:4px solid var(--pk);border-radius:6px;background:var(--card);margin-bottom:6px}
+.post.PUBLISHED{border-left-color:#2fa36b}.post.ERROR{border-left-color:#e0362c}.post.DRAFT{border-left-color:#9a8aa0}
+.post time{font:600 15px Sora,sans-serif;white-space:nowrap}
+.post .c{font-size:14px;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.post .m{font-size:12px;color:var(--mute)}
+.post button{min-height:34px;padding:0 10px;font-size:13px}
+.err{color:#e0362c;font-size:14px;margin-top:8px}.ok{color:#2fa36b;font-size:14px;margin-top:8px}
+.note{font-size:13px;color:var(--mute)}
+.dlg{position:fixed;inset:0;background:rgb(0 0 0/.5);display:none;place-items:center;padding:16px}.dlg.on{display:grid}
+.dlg>div{background:var(--bg);border:1px solid var(--ink);border-radius:6px;padding:20px;max-width:480px;width:100%}
+#gate{padding:40px max(4vw,16px);max-width:640px}
+</style>
+</head>
+<body>
+<header><h1>Post <span>Desk</span></h1><div class="r"><button id="refresh">Refresh</button><button id="settingsBtn">Connection</button></div></header>
+<div id="gate" hidden></div>
+<div class="wrap" id="app" hidden>
+  <div>
+    <div class="p" id="setup" hidden>
+      <h2>Connect your Postiz</h2>
+      <p class="note">Your Postiz URL, e.g. <code>https://postiz.yourdomain.com</code>. Create the key in Postiz → Settings → Public API. The key is saved only on this Mac, in <code>~/.chozen/postiz.hdr</code>.</p>
+      <label class="f" for="base">Postiz URL</label><input type="text" id="base" placeholder="https://postiz.yourdomain.com">
+      <label class="f" for="pkey">Public API key</label><input type="password" id="pkey" autocomplete="off">
+      <button class="go" id="saveCfg" style="margin-top:12px;width:100%">Save and test</button><div id="cfgMsg"></div>
+    </div>
+    <div class="p" id="composer">
+      <h2>Compose</h2>
+      <label class="f">Channels</label><div class="chs" id="chs"><p class="note">Connect Postiz to load your channels.</p></div>
+      <label class="f" for="txt">Post</label><textarea id="txt" placeholder="Write once, publish to every selected channel"></textarea><div class="cnt" id="cnt">0 characters</div>
+      <label class="f" for="img">Image or video (optional)</label><input type="file" id="img" accept="image/png,image/jpeg,image/webp,image/gif,video/mp4">
+      <label class="f">When</label><div class="seg" id="when"><button data-v="schedule" class="on">Schedule</button><button data-v="now">Post now</button><button data-v="draft">Draft</button></div>
+      <input type="datetime-local" id="dt" style="margin-top:8px">
+      <button class="go" id="send" style="margin-top:14px;width:100%">Schedule post</button><div id="sendMsg"></div>
+      <p class="note">One request covers every selected channel. Postiz rate-limits post creation per hour (set by API_LIMIT on your server).</p>
+    </div>
+  </div>
+  <div><div class="p"><h2 id="sheetT">Run sheet: last 7 days and next 14</h2><div class="days" id="days"><p class="note">Nothing loaded yet.</p></div></div></div>
+</div>
+<div class="dlg" id="dlg"><div><h3 style="margin-top:0">Delete this post?</h3><p id="dP" class="note"></p><div style="display:flex;gap:8px"><button class="go" id="dGo">Delete</button><button id="dNo">Cancel</button></div></div></div>
+<script>
+{
+const $=s=>document.querySelector(s);
+const q=s=>"'"+String(s).replace(/'/g,"'\\''")+"'";
+// Channels whose posts need only {__type}. YouTube, TikTok, Pinterest, Reddit and Discord need extra settings: post to those from Postiz itself.
+const SIMPLE={x:{},linkedin:{},'linkedin-page':{},facebook:{},instagram:{post_type:'post'},'instagram-standalone':{post_type:'post'},threads:{},bluesky:{},mastodon:{}};
+let D=null,CFG={},HDR='',TMPD='',CH=[],when='schedule',delId=null;
+
+function drawIcon(){const c=document.createElement('canvas');c.width=c.height=256;const g=c.getContext('2d');
+  g.fillStyle='#2a0f2e';g.beginPath();g.roundRect(16,16,224,224,48);g.fill();g.fillStyle='#ff5c8a';
+  [[60,70,136],[60,112,100],[60,154,120]].forEach(([x,y,w])=>{g.beginPath();g.roundRect(x,y,w,26,8);g.fill()});
+  g.fillStyle='#fff';g.beginPath();g.arc(190,178,22,0,7);g.fill();return c.toDataURL('image/png')}
+
+async function call(method,path,{json,form}={}){if(!CFG.base)throw new Error('Connect Postiz first');
+  let cmd=`curl -sS -m 90 -X ${method} ${q(CFG.base+'/api/public/v1'+path)} -H @${q(HDR)} -w '\\n%{http_code}'`;
+  if(json)cmd+=` -H 'Content-Type: application/json' --data-binary @-`;if(form)cmd+=` -F ${q('file=@'+form)}`;
+  const r=await D.childProcess.exec(cmd,{timeout:120000,...(json?{input:JSON.stringify(json)}:{})});
+  if(r.code)throw new Error((r.stderr||'').trim()||'network error');const out=r.stdout||'';const i=out.lastIndexOf('\n');const code=+out.slice(i+1),body=out.slice(0,i);
+  let j=null;try{j=JSON.parse(body)}catch{}
+  if(code<200||code>=300)throw new Error(`Postiz ${code}: `+(j?.message||j?.msg||body.slice(0,160)||'error')+(code===429?' (hourly post limit hit)':''));return j}
+
+function msg(el,t,ok){el.className=ok?'ok':'err';el.textContent=t}
+async function loadChannels(){CH=await call('GET','/integrations');const b=$('#chs');b.textContent='';
+  if(!CH.length){b.innerHTML='<p class="note">No channels connected in Postiz yet.</p>';return}
+  CH.forEach(c=>{const ok=c.identifier in SIMPLE&&!c.disabled;const l=document.createElement('label');l.className='ch'+(ok?'':' off');
+    const i=document.createElement('input');i.type='checkbox';i.value=c.id;i.disabled=!ok;const av=document.createElement('span');av.className='av';av.textContent=(c.name||'?').slice(0,2).toUpperCase();
+    const n=document.createElement('span');n.textContent=c.name;const s=document.createElement('small');s.textContent=ok?c.identifier:(c.disabled?'disabled in Postiz':c.identifier+' · post from Postiz');
+    l.append(i,av,n,s);b.append(l)})}
+async function loadPosts(){const s=new Date();s.setDate(s.getDate()-7);s.setHours(0,0,0,0);const e=new Date();e.setDate(e.getDate()+14);e.setHours(23,59,59,999);
+  const r=await call('GET',`/posts?startDate=${encodeURIComponent(s.toISOString())}&endDate=${encodeURIComponent(e.toISOString())}`);
+  const posts=(r?.posts||[]).sort((a,b)=>new Date(a.publishDate)-new Date(b.publishDate));const box=$('#days');box.textContent='';
+  if(!posts.length){box.innerHTML='<p class="note">No posts in this window.</p>';return}
+  const by=new Map();posts.forEach(p=>{const k=new Date(p.publishDate).toDateString();by.set(k,[...(by.get(k)||[]),p])});
+  for(const [k,list] of by){const d=document.createElement('div');d.className='d';const h=document.createElement('h3');h.textContent=k===new Date().toDateString()?'Today':new Date(k).toLocaleDateString(undefined,{weekday:'long',month:'short',day:'numeric'});d.append(h);
+    list.forEach(p=>{const r2=document.createElement('div');r2.className='post '+(p.state||'');const t=document.createElement('time');t.textContent=new Date(p.publishDate).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'});
+      const mid=document.createElement('div');const c=document.createElement('div');c.className='c';c.textContent=(p.content||'').replace(/<[^>]+>/g,' ');
+      const m=document.createElement('div');m.className='m';m.textContent=`${p.integration?.name||''} · ${p.integration?.providerIdentifier||''} · ${(p.state||'').toLowerCase()}${p.error?' · '+p.error:''}`;mid.append(c,m);
+      const act=document.createElement('div');if(p.releaseURL&&/^https:\/\//.test(p.releaseURL)){const a=document.createElement('a');a.href=p.releaseURL;a.textContent='View';a.target='_blank';a.rel='noopener';act.append(a)}
+      if(p.state!=='PUBLISHED'){const del=document.createElement('button');del.textContent='Delete';del.onclick=()=>{delId=p.id;$('#dP').textContent=(p.content||'').replace(/<[^>]+>/g,' ').slice(0,160)+' — this removes every channel’s copy in the same group.';$('#dlg').classList.add('on')};act.append(del)}
+      r2.append(t,mid,act);d.append(r2)});box.append(d)}}
+async function refresh(){try{await Promise.all([loadChannels(),loadPosts()])}catch(e){$('#days').textContent='';const p=document.createElement('p');p.className='err';p.textContent=e.message;$('#days').append(p)}}
+
+$('#txt').oninput=()=>{$('#cnt').textContent=$('#txt').value.length+' characters'+($('#txt').value.length>280?' · over X’s 280':'')};
+$('#when').onclick=e=>{const v=e.target.dataset.v;if(!v)return;when=v;[...$('#when').children].forEach(b=>b.classList.toggle('on',b===e.target));$('#dt').hidden=v!=='schedule';$('#send').textContent={schedule:'Schedule post',now:'Post now',draft:'Save draft'}[v]};
+$('#send').onclick=async()=>{const out=$('#sendMsg');out.textContent='';const content=$('#txt').value.trim();const ids=[...$('#chs').querySelectorAll('input:checked')].map(i=>i.value);
+  if(!content)return msg(out,'Write the post first.');if(!ids.length)return msg(out,'Pick at least one channel.');
+  let date=new Date();if(when==='schedule'){if(!$('#dt').value)return msg(out,'Pick a date and time.');date=new Date($('#dt').value);if(date<new Date())return msg(out,'That time is in the past.')}
+  $('#send').disabled=true;
+  try{let image=[];const f=$('#img').files[0];
+    if(f){if(f.size>50*1024*1024)throw new Error('File is over 50 MB');const path=`${TMPD}/${Date.now()}-${f.name.replace(/[^\w.-]/g,'_')}`;
+      await D.fs.writeFile(path,new Uint8Array(await f.arrayBuffer()));msg(out,'Uploading media…',true);
+      try{const m=await call('POST','/upload',{form:path});image=[{id:m.id,path:m.path}]}finally{D.fs.rm(path).catch(()=>{})}}
+    const body={type:when,date:date.toISOString(),shortLink:false,tags:[],posts:ids.map(id=>{const c=CH.find(x=>x.id===id);return {integration:{id},value:[{content,image}],settings:{__type:c.identifier,...SIMPLE[c.identifier]}}})};
+    const r=await call('POST','/posts',{json:body});msg(out,`${when==='draft'?'Draft saved':when==='now'?'Sent':'Scheduled'} for ${ids.length} channel${ids.length>1?'s':''}.`,true);
+    $('#txt').value='';$('#img').value='';$('#cnt').textContent='0 characters';loadPosts()}
+  catch(e){msg(out,e.message)}finally{$('#send').disabled=false}};
+$('#dNo').onclick=()=>$('#dlg').classList.remove('on');
+$('#dGo').onclick=async()=>{$('#dlg').classList.remove('on');try{await call('DELETE','/posts/'+encodeURIComponent(delId))}catch(e){if(!/ 404/.test(e.message))alert2(e.message)}loadPosts()};
+function alert2(t){msg($('#sendMsg'),t)}
+$('#refresh').onclick=refresh;$('#settingsBtn').onclick=()=>{$('#setup').hidden=!$('#setup').hidden;$('#base').value=CFG.base||''};
+$('#saveCfg').onclick=async()=>{const base=$('#base').value.trim().replace(/\/+$/,'').replace(/\/api\/public\/v1$/,'');const key=$('#pkey').value.trim();const out=$('#cfgMsg');
+  if(!/^https:\/\/[^\s'"]+$/.test(base))return msg(out,'Use the full https:// address of your Postiz.');
+  if(key){if(/\s/.test(key))return msg(out,'The key has spaces in it.');await D.fs.writeFile(HDR,'Authorization: '+key+'\n');await D.childProcess.exec(`chmod 600 ${q(HDR)}`)}
+  if(!await D.fs.exists(HDR))return msg(out,'Paste your API key.');
+  CFG={base};await D.fs.writeFile(HOME()+'/.chozen/postiz.json',JSON.stringify(CFG));$('#pkey').value='';
+  try{await loadChannels();msg(out,`Connected. ${CH.length} channels found.`,true);$('#setup').hidden=true;loadPosts()}catch(e){msg(out,'Saved, but the test failed: '+e.message)}};
+let _home='';const HOME=()=>_home;
+
+async function gate(d,m){const g=$('#gate');g.hidden=false;g.textContent='';const p=document.createElement('p');g.append(p);
+  if(m){p.textContent=m;const b=document.createElement('button');b.className='go';b.textContent='Allow full access';
+    b.onclick=async()=>{try{const s=await D.permissions.request(['full-access']);if(s['full-access']==='granted'){g.hidden=true;start()}else{p.textContent='Full access is off. Post Desk needs it to reach your Postiz server.';b.textContent='Open permissions';b.onclick=()=>D.permissions.manage().then(()=>location.reload())}}catch(e){p.textContent='Could not ask: '+e.message}};g.append(b);return}
+  const offer=async st=>{g.querySelectorAll('button').forEach(b=>b.remove());
+    if(st==='available'||(st==='installed'&&d.install.open)){p.textContent='Post Desk runs as a desktop app. Install it, then open it from your Applications.';
+      const b=document.createElement('button');b.className='go';b.textContent=st==='installed'?'Open app':'Install as app';b.onclick=()=>d.install[st==='installed'?'open':'request']().then(offer,e=>p.textContent=e.message);g.append(b)}
+    else if(st!=='opened'&&st!=='cancelled')p.textContent='This page works only in its desktop app. Install it from the Claude desktop app, then open it from your apps.'};
+  offer(d?await d.install.state():'unavailable')}
+
+async function start(){$('#app').hidden=false;_home=(await D.os.homedir()).replace(/\/$/,'');HDR=_home+'/.chozen/postiz.hdr';TMPD=_home+'/.chozen/tmp';
+  await D.fs.mkdir(TMPD,{recursive:true}).catch(()=>{});
+  const d=new Date(Date.now()+3600e3);d.setMinutes(0,0,0);$('#dt').value=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}T${String(d.getHours()).padStart(2,'0')}:00`;
+  try{CFG=JSON.parse(await D.fs.readFile(_home+'/.chozen/postiz.json','utf8'))}catch{CFG={}}
+  if(!CFG.base||!await D.fs.exists(HDR)){$('#setup').hidden=false}else refresh()}
+
+(async()=>{const d=await claude.use('desktop');if(!d?.fs){gate(d);return}D=d;
+  D.app.dock.setIcon(drawIcon()).catch(()=>{});
+  D.window.setOptions({titleBarStyle:'hiddenInset',dragHeight:36,width:1160,height:800,minWidth:420,minHeight:560}).catch(()=>{});
+  const st=await D.permissions.state('full-access').catch(()=>'unavailable');
+  if(st==='granted')start();else gate(D,st==='denied'?'Full access was turned off for this app.':'Post Desk needs full access to reach your Postiz server with curl (pages can’t call other sites directly).')})();
+}
+</script>
+</body>
+</html>

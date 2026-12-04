@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ChoZen Cleaner</title>
+<script type="application/json" id="claude-artifacts-manifest">{"permissions": ["full-access", "notifications"]}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE: clinical and calm. Nothing happens until you press a button that says exactly what it will do.
+   IDEA: a pharmacy label. Each scan result is a dosage line with a size and a checkbox.
+   PICTURE: the review list itself, with the health strip above it.
+   COLOUR and TYPE: white, emerald #00a86b, pale pink #ffd6e0 for anything that removes; Schibsted Grotesk.
+   LAYOUT: health strip, then three label blocks (caches, temp/logs, running apps), then a sticky action bar. */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#04140d);--ink:light-dark(#0b0f0d,#e8f5ee);--mute:light-dark(#5b6b63,#8fb3a2);--em:#00a86b;--pink:light-dark(#ffd6e0,#4a1f2b);--line:light-dark(#d9e6df,#163a2a);--card:light-dark(#f4fbf7,#0a2219)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Schibsted Grotesk",system-ui,sans-serif;overflow-x:clip}
+header{app-region:drag;background:var(--em);color:#fff;padding:44px max(5vw,16px) 20px}
+header h1{margin:0;font-size:34px;line-height:1.05;font-weight:800}
+header p{margin:6px 0 0;opacity:.9}
+header button{app-region:no-drag}
+main{padding:20px max(5vw,16px) 120px;max-width:1100px;margin:0 auto}
+.health{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1px;background:var(--line);border:1px solid var(--line)}
+.health div{background:var(--bg);padding:12px 14px}
+.health b{display:block;font-size:24px;font-weight:800;white-space:nowrap}
+.health span{color:var(--mute);font-size:13px}
+section.lbl{margin-top:22px;border:2px solid var(--ink)}
+section.lbl>h2{margin:0;font-size:18px;padding:10px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;border-bottom:2px solid var(--ink);flex-wrap:wrap}
+section.lbl>h2 small{font-weight:400;color:var(--mute);font-size:14px}
+.rows{max-height:340px;overflow:auto}
+.row{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:10px;align-items:center;padding:8px 14px;border-bottom:1px solid var(--line)}
+.row:last-child{border-bottom:0}
+.row label{overflow-wrap:anywhere;cursor:pointer}
+.row .sz{font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right;color:var(--mute)}
+.row.prot{opacity:.55}
+input[type=checkbox]{width:20px;height:20px;accent-color:var(--em)}
+.empty{padding:14px;color:var(--mute)}
+button{font:inherit;font-weight:600;min-height:44px;padding:0 16px;border-radius:6px;border:2px solid var(--ink);background:var(--bg);color:var(--ink);cursor:pointer}
+button.go{background:var(--em);border-color:var(--em);color:#fff}
+button.danger{background:var(--pink);border-color:var(--pink);color:var(--ink)}
+button:disabled{opacity:.45;cursor:default}
+button:focus-visible,input:focus-visible{outline:3px solid #1240e0;outline-offset:2px}
+.mini{min-height:34px;padding:0 10px;font-size:14px}
+.bar{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:2px solid var(--ink);padding:12px max(5vw,16px);display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.bar .sum{flex:1 1 220px;font-weight:600}
+.confirm{position:fixed;inset:0;background:rgb(0 0 0/.45);display:none;place-items:center;padding:16px}
+.confirm.on{display:grid}
+.confirm>div{background:var(--bg);border:2px solid var(--ink);max-width:560px;width:100%;padding:20px;max-height:85vh;overflow:auto}
+.confirm h3{margin:0 0 8px;font-size:22px}
+.confirm ul{padding-left:18px;font-size:14px;max-height:40vh;overflow:auto}
+#gate{padding:40px max(5vw,16px);max-width:640px}
+#log{font-size:13px;color:var(--mute);white-space:pre-wrap;margin-top:18px}
+@media(prefers-reduced-motion:no-preference){.row{transition:background .15s}.row:hover{background:var(--card)}}
+</style>
+</head>
+<body>
+<header>
+  <h1>ChoZen Cleaner</h1>
+  <p>Scans caches, old temp files and running apps. Nothing is closed or moved until you confirm the list.</p>
+</header>
+<div id="gate" hidden></div>
+<main id="app" hidden>
+  <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px">
+    <button class="go" id="scan">Scan this Mac</button>
+    <span id="status" style="align-self:center;color:var(--mute)"></span>
+  </div>
+  <div class="health" id="health"><div><b>—</b><span>Press Scan to check health</span></div></div>
+  <section class="lbl"><h2>User caches <small id="cS"></small><span><button class="mini" data-all="caches">Select all</button> <button class="mini" data-none="caches">None</button></span></h2><div class="rows" id="caches"><div class="empty">Not scanned yet.</div></div></section>
+  <section class="lbl"><h2>Old temp files and logs <small id="tS"></small><span><button class="mini" data-all="temps">Select all</button> <button class="mini" data-none="temps">None</button></span></h2><div class="rows" id="temps"><div class="empty">Not scanned yet.</div></div></section>
+  <section class="lbl"><h2>Running apps <small>Unchecked by default. Checked apps are asked to quit normally, so they can ask you to save first.</small></h2><div class="rows" id="apps"><div class="empty">Not scanned yet.</div></div></section>
+  <div id="log"></div>
+</main>
+<div class="bar" id="bar" hidden>
+  <span class="sum" id="sum">Nothing selected</span>
+  <button class="danger" id="act" disabled>Review and confirm</button>
+</div>
+<div class="confirm" id="dlg"><div>
+  <h3 id="dT"></h3><p id="dP"></p><ul id="dL"></ul>
+  <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px"><button class="danger" id="dGo">Do it</button><button id="dNo">Cancel</button></div>
+</div></div>
+<script>
+{
+const $=s=>document.querySelector(s);
+const q=s=>"'"+String(s).replace(/'/g,"'\\''")+"'";
+const fmt=kb=>kb>=1048576?(kb/1048576).toFixed(1)+' GB':kb>=1024?(kb/1024).toFixed(0)+' MB':Math.max(kb,1)+' KB';
+const PROTECT_APPS=['Claude','Finder','Dock','SystemUIServer','loginwindow','WindowServer','ControlCenter','NotificationCenter','Spotlight'];
+const PROTECT_CACHE=/^(com\.apple\.|CloudKit|com\.anthropic|Claude|claude|Homebrew$)/;
+let D=null,HOME='',TMP='',data={caches:[],temps:[],apps:[]};
+
+function drawIcon(){const c=document.createElement('canvas');c.width=c.height=256;const g=c.getContext('2d');
+  g.fillStyle='#00a86b';g.beginPath();g.roundRect(16,16,224,224,48);g.fill();
+  g.fillStyle='#ffd6e0';g.fillRect(60,70,136,28);g.fillStyle='#fff';
+  g.beginPath();g.moveTo(74,110);g.lineTo(182,110);g.lineTo(170,200);g.lineTo(86,200);g.closePath();g.fill();
+  g.strokeStyle='#00a86b';g.lineWidth=10;[106,128,150].forEach(x=>{g.beginPath();g.moveTo(x,126);g.lineTo(x,184);g.stroke()});
+  return c.toDataURL('image/png')}
+
+async function sh(cmd,timeout=60000){const r=await D.childProcess.exec(cmd,{timeout});return r.stdout||''}
+function log(t){const l=$('#log');l.textContent=(new Date().toLocaleTimeString()+'  '+t+'\n')+l.textContent;
+  D.fs.appendFile(HOME+'/.chozen/cleaner-log.txt',new Date().toISOString()+' '+t+'\n').catch(()=>{})}
+
+async function gate(d,msg){const g=$('#gate');g.hidden=false;g.textContent='';const p=document.createElement('p');g.append(p);
+  if(msg){p.textContent=msg;const b=document.createElement('button');b.className='go';b.textContent='Allow full access';
+    b.onclick=async()=>{try{const s=await D.permissions.request(['full-access','notifications']);if(s['full-access']==='granted'){g.hidden=true;start()}else{p.textContent='Full access is off. The cleaner needs it to read sizes and move files to the Trash.';b.textContent='Open permissions';b.onclick=()=>D.permissions.manage().then(()=>location.reload())}}catch(e){p.textContent='Could not ask: '+e.message}};
+    g.append(b);return}
+  const offer=async st=>{g.querySelectorAll('button').forEach(b=>b.remove());
+    if(st==='available'||(st==='installed'&&d.install.open)){p.textContent='The cleaner runs as a desktop app. Install it from here, then open it from your Applications.';
+      const b=document.createElement('button');b.className='go';b.textContent=st==='installed'?'Open app':'Install as app';
+      b.onclick=()=>d.install[st==='installed'?'open':'request']().then(offer,e=>p.textContent=e.message);g.append(b)}
+    else if(st!=='opened'&&st!=='cancelled')p.textContent='This page works only in its desktop app. Install it from the Claude desktop app, then open it from your apps.'};
+  offer(d?await d.install.state():'unavailable')}
+
+async function start(){$('#app').hidden=false;$('#bar').hidden=false;
+  HOME=(await D.os.homedir()).replace(/\/$/,'');TMP=(await D.os.tmpdir()).replace(/\/$/,'');
+  await D.fs.mkdir(HOME+'/.chozen',{recursive:true}).catch(()=>{});
+  if((await D.os.platform())!=='darwin'){$('#status').textContent='Built for macOS. Commands may not work on this system.'}}
+
+async function health(){
+  const out=await sh(`df -k /System/Volumes/Data 2>/dev/null | tail -1 || df -k / | tail -1; echo '##'; memory_pressure 2>/dev/null | tail -1; echo '##'; sysctl -n vm.loadavg hw.ncpu; echo '##'; ps -Arco pcpu=,comm= | head -3`);
+  const [df,mp,ld,top]=out.split('##').map(s=>s.trim());
+  const f=df.split('\n').pop().trim().split(/\s+/);const free=+f[3],tot=+f[1];
+  const mpct=(mp.match(/(\d+)%/)||[])[1];
+  const ldl=ld.split('\n');const load=(ldl[0].match(/[\d.]+/)||['?'])[0];const cpus=ldl[1]||'?';
+  const topName=(top.split('\n')[0]||'').trim().replace(/^[\d.]+\s+/,'');
+  const cells=[[fmt(free),`free of ${fmt(tot)} disk`],[mpct?mpct+'%':'?','memory free'],[load,`load on ${cpus} cores`],[topName||'—','busiest process now']];
+  $('#health').innerHTML='';for(const [b,s] of cells){const d=document.createElement('div'),bb=document.createElement('b'),sp=document.createElement('span');bb.textContent=b;sp.textContent=s;d.append(bb,sp);$('#health').append(d)}}
+
+async function scanCaches(){const out=await sh(`cd ${q(HOME+'/Library/Caches')} && du -sk -- * 2>/dev/null`,120000);
+  return out.split('\n').filter(Boolean).map(l=>{const i=l.indexOf('\t');const kb=+l.slice(0,i),name=l.slice(i+1);
+    const prot=PROTECT_CACHE.test(name);return {path:HOME+'/Library/Caches/'+name,label:name,kb,prot,on:!prot&&kb>=10240}}).sort((a,b)=>b.kb-a.kb)}
+async function scanTemps(){
+  const t=await sh(`cd ${q(TMP)} && find . -mindepth 1 -maxdepth 1 -mtime +3 -not -name 'com.apple.*' -not -iname '*claude*' -exec du -sk {} + 2>/dev/null`,120000);
+  const l=await sh(`find ${q(HOME+'/Library/Logs')} -type f -mtime +14 -exec du -k {} + 2>/dev/null`,120000);
+  const a=t.split('\n').filter(Boolean).map(x=>{const i=x.indexOf('\t');const p=x.slice(i+1).replace(/^\.\//,'');return {path:TMP+'/'+p,label:'temp: '+p,kb:+x.slice(0,i),on:true}});
+  const b=l.split('\n').filter(Boolean).map(x=>{const i=x.indexOf('\t');const p=x.slice(i+1);return {path:p,label:'log: '+p.replace(HOME+'/Library/Logs/',''),kb:+x.slice(0,i),on:true}});
+  return [...a,...b].sort((x,y)=>y.kb-x.kb)}
+async function scanApps(){const out=await sh(`ps -axo rss=,pcpu=,comm=`);const m=new Map();
+  for(const l of out.split('\n')){const r=l.trim().match(/^(\d+)\s+([\d.]+)\s+(.*)$/);if(!r)continue;
+    const a=r[3].match(/^(\/(?:Users\/[^/]+\/)?Applications\/(?:[^/]+\/)*?([^/]+)\.app)\//);if(!a)continue;
+    const name=a[2];const e=m.get(name)||{label:name,kb:0,cpu:0,procs:0};e.kb+=+r[1];e.cpu+=+r[2];e.procs++;m.set(name,e)}
+  return [...m.values()].map(e=>({...e,prot:PROTECT_APPS.includes(e.label),on:false})).sort((a,b)=>b.kb-a.kb)}
+
+function render(key){const box=$('#'+key);box.textContent='';const list=data[key];
+  if(!list.length){box.innerHTML='<div class="empty">Nothing found.</div>';return}
+  list.forEach((it,i)=>{const r=document.createElement('div');r.className='row'+(it.prot?' prot':'');
+    const c=document.createElement('input');c.type='checkbox';c.id=key+i;c.checked=it.on;c.disabled=!!it.prot;c.onchange=()=>{it.on=c.checked;tally()};
+    const lb=document.createElement('label');lb.htmlFor=c.id;lb.textContent=it.label+(it.prot?' (protected)':'')+(it.procs?` · ${it.procs} process${it.procs>1?'es':''} · ${it.cpu.toFixed(0)}% CPU`:'');
+    const s=document.createElement('span');s.className='sz';s.textContent=fmt(it.kb)+(key==='apps'?' RAM':'');r.append(c,lb,s);box.append(r)});
+  if(key!=='apps'){const tot=list.reduce((a,b)=>a+b.kb,0);$(key==='caches'?'#cS':'#tS').textContent=`${list.length} items · ${fmt(tot)}`}}
+function tally(){const f=[...data.caches,...data.temps].filter(x=>x.on),a=data.apps.filter(x=>x.on);
+  const kb=f.reduce((s,x)=>s+x.kb,0);$('#sum').textContent=(f.length||a.length)?`${f.length} items (${fmt(kb)}) to Trash · ${a.length} apps to quit`:'Nothing selected';$('#act').disabled=!(f.length||a.length)}
+
+document.addEventListener('click',e=>{const k=e.target.dataset.all||e.target.dataset.none;if(!k)return;data[k].forEach(x=>{if(!x.prot)x.on=!!e.target.dataset.all});render(k);tally()});
+$('#scan').onclick=async()=>{const b=$('#scan');b.disabled=true;$('#status').textContent='Scanning…';
+  try{await health();[data.caches,data.temps,data.apps]=await Promise.all([scanCaches(),scanTemps(),scanApps()]);['caches','temps','apps'].forEach(render);tally();$('#status').textContent='Scanned '+new Date().toLocaleTimeString()}
+  catch(e){$('#status').textContent='Scan failed: '+e.message}finally{b.disabled=false}};
+
+function allowed(real){return [HOME+'/Library/Caches/',HOME+'/Library/Logs/',TMP+'/'].some(p=>real.startsWith(p)&&real.length>p.length)}
+$('#act').onclick=()=>{const f=[...data.caches,...data.temps].filter(x=>x.on),a=data.apps.filter(x=>x.on);
+  $('#dT').textContent='Confirm cleanup';$('#dP').textContent=`${f.length} items will be moved to the Trash (you can still restore them from there). ${a.length} apps will be asked to quit.`;
+  const ul=$('#dL');ul.textContent='';[...a.map(x=>'Quit '+x.label),...f.map(x=>'Trash '+x.label+' ('+fmt(x.kb)+')')].forEach(t=>{const li=document.createElement('li');li.textContent=t;ul.append(li)});$('#dlg').classList.add('on')};
+$('#dNo').onclick=()=>$('#dlg').classList.remove('on');
+$('#dGo').onclick=async()=>{$('#dlg').classList.remove('on');$('#act').disabled=true;let ok=0,fail=0,kb=0;
+  for(const x of data.apps.filter(x=>x.on&&!x.prot)){try{await sh(`osascript -e ${q('quit app "'+x.label.replace(/"/g,'')+'"')}`,20000);log('Quit '+x.label);ok++}catch(e){log('Could not quit '+x.label+': '+e.message);fail++}}
+  for(const x of [...data.caches,...data.temps].filter(x=>x.on&&!x.prot)){
+    try{const real=await D.fs.realpath(x.path);if(!allowed(real))throw new Error('outside allowed folders, skipped');await D.shell.trashItem(real);log('Trashed '+real);ok++;kb+=x.kb}
+    catch(e){log('Skipped '+x.path+': '+e.message);fail++}}
+  const msg=`Cleanup done: ${ok} actions, ${fmt(kb)} moved to Trash${fail?`, ${fail} skipped (see log)`:''}.`;$('#status').textContent=msg;
+  D.notification?.show({body:msg}).catch(()=>{});$('#scan').click()};
+
+(async()=>{const d=await claude.use('desktop');if(!d?.fs){gate(d);return}D=d;
+  D.app.dock.setIcon(drawIcon()).catch(()=>{});
+  D.window.setOptions({titleBarStyle:'hiddenInset',dragHeight:36,width:980,height:760,minWidth:420,minHeight:520}).catch(()=>{});
+  const st=await D.permissions.state('full-access').catch(()=>'unavailable');
+  if(st==='granted')start();else gate(D,st==='denied'?'Full access was turned off for this app.':'The cleaner needs full access to measure folders, list running apps and move files to the Trash.')})();
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ChoZen Time</title>
+<script type="application/json" id="claude-artifacts-manifest">{"permissions": ["full-access", "menu-bar"]}</script>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: exact and quiet. It records your day and gets out of the way.
+   IDEA: a punch-clock card. Each check-in is a stamped slot across the 24-hour day.
+   PICTURE: today's strip, a 24-hour bar coloured by app, with totals underneath.
+   COLOUR and TYPE: cobalt #1240e0 title strip, white, black, pale #eef2ff zones; Space Grotesk and Inter.
+   LAYOUT: title strip with controls, the day strip, then totals | week | screenshots in panels on one baseline. */
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0a0d18);--ink:light-dark(#0a0a0a,#eef2ff);--mute:light-dark(#5a6275,#9aa6c7);--co:#1240e0;--zone:light-dark(#eef2ff,#121a33);--line:light-dark(#d4dbf2,#1f2a4d)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+header{app-region:drag;background:var(--co);color:#fff;padding:40px max(4vw,16px) 16px;display:flex;gap:14px;align-items:end;justify-content:space-between;flex-wrap:wrap}
+header h1{margin:0;font:700 34px/1.05 "Space Grotesk",sans-serif}
+header .st{font:500 15px "Space Grotesk",sans-serif;opacity:.9}
+.ctl{app-region:no-drag;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.ctl select{background:#fff;color:#0a0a0a}
+button,select{font:600 15px Inter,sans-serif;min-height:44px;padding:0 14px;border-radius:4px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+header button{border-color:#fff;background:transparent;color:#fff}
+header button.on{background:#fff;color:var(--co)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #ffb800;outline-offset:2px}
+main{padding:20px max(4vw,16px) 40px;max-width:1240px;margin:0 auto}
+.day{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+.day h2{margin:0;font:700 22px "Space Grotesk",sans-serif;flex:1}
+.strip{position:relative;height:64px;background:var(--zone);border:1px solid var(--line)}
+.strip i{position:absolute;top:0;bottom:0}
+.hours{display:flex;justify-content:space-between;font-size:12px;color:var(--mute);margin-top:4px;font-variant-numeric:tabular-nums}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;margin-top:20px}
+.p{border:1px solid var(--line);padding:14px}
+.p h3{margin:0 0 10px;font:700 17px "Space Grotesk",sans-serif}
+.tot{display:grid;grid-template-columns:14px minmax(0,1fr) auto;gap:8px;align-items:center;font-size:15px;padding:4px 0}
+.tot b{font-variant-numeric:tabular-nums;white-space:nowrap}
+.sw{width:12px;height:12px;border-radius:2px}
+.wk{display:grid;grid-template-columns:44px minmax(0,1fr) 56px;gap:8px;align-items:center;font-size:14px;margin:6px 0}
+.wk .bar{display:flex;height:16px;background:var(--zone)}
+.wk .bar i{height:100%}
+.wk span:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px}
+.shots figure{margin:0;font-size:12px;color:var(--mute)}
+.shots img{width:100%;aspect-ratio:16/10;object-fit:cover;border:1px solid var(--line);cursor:pointer;display:block}
+.note{font-size:13px;color:var(--mute)}
+.empty{color:var(--mute);font-size:14px}
+.warn{background:#ffb800;color:#0a0a0a;padding:10px 14px;margin-bottom:14px;font-size:14px}
+.dlg{position:fixed;inset:0;background:rgb(0 0 0/.45);display:none;place-items:center;padding:16px}.dlg.on{display:grid}
+.dlg>div{background:var(--bg);border:1px solid var(--ink);padding:20px;max-width:520px;width:100%}
+#gate{padding:40px max(4vw,16px);max-width:640px}
+input[type=text]{font:16px Inter,sans-serif;min-height:44px;padding:0 10px;border:1px solid var(--line);border-radius:4px;background:var(--bg);color:var(--ink);width:100%}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>ChoZen Time</h1><div class="st" id="st">Stopped</div></div>
+  <div class="ctl"><label for="iv" style="font-size:14px">Every</label>
+    <select id="iv"><option value="2">2 min</option><option value="5" selected>5 min</option><option value="10">10 min</option><option value="15">15 min</option></select>
+    <button id="toggle">Start tracking</button></div>
+</header>
+<div id="gate" hidden></div>
+<main id="app" hidden>
+  <div class="warn" id="warn" hidden></div>
+  <div class="day"><button id="prev" aria-label="Previous day">←</button><h2 id="dayT">Today</h2><button id="next" aria-label="Next day">→</button></div>
+  <div class="strip" id="strip"></div>
+  <div class="hours"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
+  <div class="grid">
+    <div class="p"><h3>Where the time went</h3><div id="tot"></div></div>
+    <div class="p"><h3>Last 7 days</h3><div id="week"></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px"><button id="copy">Copy week summary for Claude</button><button id="folder">Show folder</button></div>
+      <p class="note" id="copied">Paste the summary into Claude and ask which routines or apps to build next. The folder has the screenshots if you want to attach a day.</p></div>
+    <div class="p"><h3>Screenshots this day</h3><div class="shots" id="shots"></div></div>
+    <div class="p"><h3>Privacy</h3>
+      <label for="ex" class="note">Never screenshot these apps (comma-separated). They're still counted.</label>
+      <input type="text" id="ex" value="1Password, Messages, Keychain Access">
+      <p class="note">Away time (no keyboard or mouse for the whole interval) is logged as “Away” with no screenshot. Everything stays in <code>~/ChoZen Time</code> on this Mac.</p>
+      <button id="purge">Clean up old screenshots…</button></div>
+  </div>
+</main>
+<div class="dlg" id="dlg"><div><h3 id="dT" style="margin-top:0"></h3><p id="dP"></p><div style="display:flex;gap:8px;flex-wrap:wrap"><button id="dGo" style="background:#ffd6e0;color:#000">Move to Trash</button><button id="dNo">Cancel</button></div></div></div>
+<script>
+{
+const $=s=>document.querySelector(s);
+const q=s=>"'"+String(s).replace(/'/g,"'\\''")+"'";
+const PAL=['#1240e0','#00a86b','#e0362c','#ffb800','#7a3cff','#00a3c4','#ff6fa8','#5c6b2e','#b05a00','#3d3d3d'];
+const pad=n=>String(n).padStart(2,'0');
+const dkey=d=>`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+let D=null,ROOT='',LOG=[],timer=null,running=false,view=new Date(),colors=new Map();
+const col=a=>a==='Away'?'#c7cbd6':(colors.has(a)||colors.set(a,PAL[colors.size%PAL.length]),colors.get(a));
+
+function drawIcon(){const c=document.createElement('canvas');c.width=c.height=256;const g=c.getContext('2d');
+  g.fillStyle='#1240e0';g.beginPath();g.roundRect(16,16,224,224,48);g.fill();g.fillStyle='#fff';g.fillRect(56,96,144,64);
+  ['#1240e0','#00a86b','#ffb800','#e0362c'].forEach((c2,i)=>{g.fillStyle=c2;g.fillRect(64+i*34,104,28,48)});
+  g.fillStyle='#fff';g.fillRect(56,176,144,10);return c.toDataURL('image/png')}
+function trayIcon(){const c=document.createElement('canvas');c.width=c.height=36;const g=c.getContext('2d');g.lineWidth=3;g.strokeStyle='#000';
+  g.beginPath();g.arc(18,18,13,0,7);g.stroke();g.beginPath();g.moveTo(18,18);g.lineTo(18,9);g.moveTo(18,18);g.lineTo(25,21);g.stroke();return c.toDataURL('image/png')}
+
+async function sh(cmd,t=30000){const r=await D.childProcess.exec(cmd,{timeout:t});return {out:(r.stdout||'').trim(),code:r.code,err:r.stderr||''}}
+
+async function tick(){const mins=+$('#iv').value,now=new Date();
+  try{
+    const idle=+(await sh(`ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {print int($NF/1000000000); exit}'`)).out||0;
+    let app='Away',shot=null;
+    if(idle<mins*60){const f=(await sh(`lsappinfo info -only name "$(lsappinfo front)"`)).out;app=(f.match(/"(?:LSDisplayName|name)"\s*=\s*"([^"]+)"/)||[,'Unknown'])[1];
+      const ex=$('#ex').value.split(',').map(s=>s.trim().toLowerCase()).filter(Boolean);
+      if(!ex.includes(app.toLowerCase())){const dir=`${ROOT}/${dkey(now)}`;await D.fs.mkdir(dir,{recursive:true}).catch(()=>{});
+        const file=`${dir}/${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.jpg`;
+        const r=await sh(`screencapture -x -t jpg ${q(file)} && sips -Z 1280 ${q(file)} >/dev/null`);
+        if(r.code===0&&await D.fs.exists(file)){shot=file;$('#warn').hidden=true}
+        else{$('#warn').hidden=false;$('#warn').textContent='Screenshots are failing. Allow Claude under System Settings → Privacy & Security → Screen Recording, then restart the app. App names are still being logged.'}}}
+    const e={t:now.getTime(),app,m:mins,shot};LOG.push(e);await D.fs.appendFile(ROOT+'/log.jsonl',JSON.stringify(e)+'\n');
+    if(dkey(view)===dkey(now))render();
+  }catch(err){$('#warn').hidden=false;$('#warn').textContent='Tracking error: '+err.message}}
+
+function setRun(on){running=on;clearInterval(timer);timer=null;
+  if(on){tick();timer=setInterval(tick,+$('#iv').value*60000)}
+  $('#toggle').textContent=on?'Pause':'Start tracking';$('#toggle').classList.toggle('on',on);
+  $('#st').textContent=on?`Recording every ${$('#iv').value} min. Only while this app is running.`:'Paused';
+  try{localStorage.setItem('ct-run',on?'1':'0');localStorage.setItem('ct-iv',$('#iv').value)}catch{}
+  D.tray.set({icon:trayIcon(),title:on?$('#iv').value+'m':'paused',toolTip:on?'Tracking your time':'Time tracking paused',
+    menu:[{label:on?'Pause tracking':'Resume tracking',click:()=>setRun(!running)},{label:'Show window',click:()=>D.window.show()}]}).catch(()=>{})}
+$('#toggle').onclick=()=>setRun(!running);
+$('#iv').onchange=()=>{if(running)setRun(true)};
+
+function dayEntries(d){const k=dkey(d);return LOG.filter(e=>dkey(new Date(e.t))===k)}
+function totals(list){const m=new Map();list.forEach(e=>m.set(e.app,(m.get(e.app)||0)+e.m));return [...m.entries()].sort((a,b)=>b[1]-a[1])}
+const hm=m=>m>=60?`${Math.floor(m/60)}h ${pad(m%60)}m`:`${m}m`;
+function render(){const list=dayEntries(view);const today=dkey(view)===dkey(new Date());
+  $('#dayT').textContent=today?'Today':view.toLocaleDateString(undefined,{weekday:'long',month:'short',day:'numeric'});
+  const s=$('#strip');s.textContent='';list.forEach(e=>{const d=new Date(e.t);const start=(d.getHours()*60+d.getMinutes()-e.m);const i=document.createElement('i');
+    i.style.left=Math.max(0,start/14.4)+'%';i.style.width=(e.m/14.4)+'%';i.style.background=col(e.app);i.title=`${pad(d.getHours())}:${pad(d.getMinutes())} ${e.app}`;s.append(i)});
+  const t=$('#tot');t.textContent='';const tl=totals(list);if(!tl.length)t.innerHTML='<p class="empty">Nothing recorded this day.</p>';
+  tl.forEach(([a,m])=>{const r=document.createElement('div');r.className='tot';const sw=document.createElement('span');sw.className='sw';sw.style.background=col(a);
+    const n=document.createElement('span');n.textContent=a;const b=document.createElement('b');b.textContent=hm(m);r.append(sw,n,b);t.append(r)});
+  const w=$('#week');w.textContent='';const days=[...Array(7)].map((_,i)=>{const d=new Date();d.setDate(d.getDate()-6+i);return d});
+  const max=Math.max(60,...days.map(d=>dayEntries(d).filter(e=>e.app!=='Away').reduce((a,e)=>a+e.m,0)));
+  days.forEach(d=>{const tl2=totals(dayEntries(d)).filter(([a])=>a!=='Away');const sum=tl2.reduce((a,[,m])=>a+m,0);const r=document.createElement('div');r.className='wk';
+    const l=document.createElement('span');l.textContent=d.toLocaleDateString(undefined,{weekday:'short'});const bar=document.createElement('div');bar.className='bar';
+    tl2.forEach(([a,m])=>{const i=document.createElement('i');i.style.width=(m/max*100)+'%';i.style.background=col(a);i.title=`${a} ${hm(m)}`;bar.append(i)});
+    const v=document.createElement('span');v.textContent=sum?hm(sum):'—';r.append(l,bar,v);w.append(r)});
+  const sh2=$('#shots');sh2.textContent='';const withShots=list.filter(e=>e.shot).slice(-12).reverse();
+  if(!withShots.length)sh2.innerHTML='<p class="empty">No screenshots this day.</p>';
+  withShots.forEach(e=>{const f=document.createElement('figure'),im=document.createElement('img'),c=document.createElement('figcaption');const d=new Date(e.t);
+    c.textContent=`${pad(d.getHours())}:${pad(d.getMinutes())} · ${e.app}`;im.alt=c.textContent;im.onclick=()=>D.shell.openPath(e.shot).catch(()=>{});
+    D.fs.readFile(e.shot,'base64').then(b=>im.src='data:image/jpeg;base64,'+b).catch(()=>{c.textContent+=' (deleted)'});f.append(im,c);sh2.append(f)})}
+$('#prev').onclick=()=>{view.setDate(view.getDate()-1);render()};
+$('#next').onclick=()=>{if(dkey(view)!==dkey(new Date())){view.setDate(view.getDate()+1);render()}};
+
+$('#copy').onclick=async()=>{const lines=['My tracked computer time for the last 7 days (sampled every few minutes by ChoZen Time):'];
+  for(let i=6;i>=0;i--){const d=new Date();d.setDate(d.getDate()-i);const tl=totals(dayEntries(d));if(!tl.length)continue;
+    lines.push(`\n${d.toDateString()}:`);tl.forEach(([a,m])=>lines.push(`- ${a}: ${hm(m)}`))}
+  const wk=new Map();for(let i=0;i<7;i++){const d=new Date();d.setDate(d.getDate()-i);totals(dayEntries(d)).forEach(([a,m])=>wk.set(a,(wk.get(a)||0)+m))}
+  lines.push('\nWeek totals:');[...wk.entries()].sort((a,b)=>b[1]-a[1]).forEach(([a,m])=>lines.push(`- ${a}: ${hm(m)}`));
+  lines.push('\nBased on where my time goes, which repetitive routines should I automate, and which custom apps should I build next?');
+  try{await navigator.clipboard.writeText(lines.join('\n'));$('#copied').textContent='Copied. Paste it into a Claude chat.'}catch{$('#copied').textContent='Copy was blocked. Try again.'}};
+$('#folder').onclick=()=>D.shell.openPath(ROOT).catch(()=>{});
+
+let purgeList=[];
+$('#purge').onclick=async()=>{const cut=new Date();cut.setDate(cut.getDate()-14);const ck=dkey(cut);
+  purgeList=(await D.fs.readdir(ROOT)).filter(e=>e.isDirectory&&/^\d{4}-\d\d-\d\d$/.test(e.name)&&e.name<ck).map(e=>ROOT+'/'+e.name);
+  $('#dT').textContent='Clean up old screenshots';$('#dP').textContent=purgeList.length?`${purgeList.length} day folders older than 14 days will go to the Trash. Your app-time log is kept.`:'Nothing older than 14 days.';
+  $('#dGo').hidden=!purgeList.length;$('#dlg').classList.add('on')};
+$('#dNo').onclick=()=>$('#dlg').classList.remove('on');
+$('#dGo').onclick=async()=>{for(const p of purgeList){await D.shell.trashItem(p).catch(()=>{})}$('#dlg').classList.remove('on');render()};
+$('#ex').onchange=()=>{try{localStorage.setItem('ct-ex',$('#ex').value)}catch{}};
+
+async function gate(d,msg){const g=$('#gate');g.hidden=false;g.textContent='';const p=document.createElement('p');g.append(p);
+  if(msg){p.textContent=msg;const b=document.createElement('button');b.textContent='Allow access';b.style.background='#1240e0';b.style.color='#fff';
+    b.onclick=async()=>{try{const s=await D.permissions.request(['full-access','menu-bar']);if(s['full-access']==='granted'){g.hidden=true;start()}else{p.textContent='Full access is off. The tracker needs it to take screenshots and save its log.';b.textContent='Open permissions';b.onclick=()=>D.permissions.manage().then(()=>location.reload())}}catch(e){p.textContent='Could not ask: '+e.message}};g.append(b);return}
+  const offer=async st=>{g.querySelectorAll('button').forEach(b=>b.remove());
+    if(st==='available'||(st==='installed'&&d.install.open)){p.textContent='ChoZen Time runs as a desktop app. Install it, then open it from your Applications.';
+      const b=document.createElement('button');b.textContent=st==='installed'?'Open app':'Install as app';b.onclick=()=>d.install[st==='installed'?'open':'request']().then(offer,e=>p.textContent=e.message);g.append(b)}
+    else if(st!=='opened'&&st!=='cancelled')p.textContent='This page works only in its desktop app. Install it from the Claude desktop app, then open it from your apps.'};
+  offer(d?await d.install.state():'unavailable')}
+
+async function start(){$('#app').hidden=false;ROOT=(await D.os.homedir()).replace(/\/$/,'')+'/ChoZen Time';await D.fs.mkdir(ROOT,{recursive:true}).catch(()=>{});
+  try{const raw=await D.fs.readFile(ROOT+'/log.jsonl','utf8');LOG=raw.split('\n').filter(Boolean).map(l=>{try{return JSON.parse(l)}catch{return null}}).filter(Boolean)}catch{LOG=[]}
+  try{const iv=localStorage.getItem('ct-iv');if(iv)$('#iv').value=iv;const ex=localStorage.getItem('ct-ex');if(ex!==null)$('#ex').value=ex}catch{}
+  render();let resume=false;try{resume=localStorage.getItem('ct-run')==='1'}catch{}setRun(resume)}
+
+(async()=>{const d=await claude.use('desktop');if(!d?.fs){gate(d);return}D=d;
+  D.app.dock.setIcon(drawIcon()).catch(()=>{});
+  D.window.setOptions({titleBarStyle:'hiddenInset',dragHeight:36,width:1100,height:780,minWidth:420,minHeight:520}).catch(()=>{});
+  const st=await D.permissions.state('full-access').catch(()=>'unavailable');
+  if(st==='granted')start();else gate(D,st==='denied'?'Full access was turned off for this app.':'ChoZen Time needs full access to take screenshots and save its log, and the menu bar to show a pause switch.')})();
+}
+</script>
+</body>
+</html>
