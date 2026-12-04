@@ -58,7 +58,7 @@ input[type=text]{font:16px Inter,sans-serif;min-height:44px;padding:0 10px;borde
   <div><h1>ChoZen Time</h1><div class="st" id="st">Stopped</div></div>
   <div class="ctl"><label for="iv" style="font-size:14px">Every</label>
     <select id="iv"><option value="2">2 min</option><option value="5" selected>5 min</option><option value="10">10 min</option><option value="15">15 min</option></select>
-    <button id="toggle">Start tracking</button></div>
+    <button id="toggle">Start tracking</button><button id="trayBtn" hidden>Add menu-bar switch</button></div>
 </header>
 <div id="gate" hidden></div>
 <main id="app" hidden>
@@ -73,7 +73,7 @@ input[type=text]{font:16px Inter,sans-serif;min-height:44px;padding:0 10px;borde
       <p class="note" id="copied">Paste the summary into Claude and ask which routines or apps to build next. The folder has the screenshots if you want to attach a day.</p></div>
     <div class="p"><h3>Screenshots this day</h3><div class="shots" id="shots"></div></div>
     <div class="p"><h3>Privacy</h3>
-      <label for="ex" class="note">Never screenshot these apps (comma-separated). They're still counted.</label>
+      <label for="ex" class="note">Never screenshot when the front app's name contains any of these (comma-separated). Still counted. Other windows visible behind it can still appear.</label>
       <input type="text" id="ex" value="1Password, Messages, Keychain Access">
       <p class="note">Away time (no keyboard or mouse for the whole interval) is logged as “Away” with no screenshot. Everything stays in <code>~/ChoZen Time</code> on this Mac.</p>
       <button id="purge">Clean up old screenshots…</button></div>
@@ -105,7 +105,7 @@ async function tick(){const mins=+$('#iv').value,now=new Date();
     let app='Away',shot=null;
     if(idle<mins*60){const f=(await sh(`lsappinfo info -only name "$(lsappinfo front)"`)).out;app=(f.match(/"(?:LSDisplayName|name)"\s*=\s*"([^"]+)"/)||[,'Unknown'])[1];
       const ex=$('#ex').value.split(',').map(s=>s.trim().toLowerCase()).filter(Boolean);
-      if(!ex.includes(app.toLowerCase())){const dir=`${ROOT}/${dkey(now)}`;await D.fs.mkdir(dir,{recursive:true}).catch(()=>{});
+      if(!ex.some(x=>app.toLowerCase().includes(x))){const dir=`${ROOT}/${dkey(now)}`;await D.fs.mkdir(dir,{recursive:true}).catch(()=>{});
         const file=`${dir}/${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.jpg`;
         const r=await sh(`screencapture -x -t jpg ${q(file)} && sips -Z 1280 ${q(file)} >/dev/null`);
         if(r.code===0&&await D.fs.exists(file)){shot=file;$('#warn').hidden=true}
@@ -114,15 +114,18 @@ async function tick(){const mins=+$('#iv').value,now=new Date();
     if(dkey(view)===dkey(now))render();
   }catch(err){$('#warn').hidden=false;$('#warn').textContent='Tracking error: '+err.message}}
 
-function setRun(on){running=on;clearInterval(timer);timer=null;
-  if(on){tick();timer=setInterval(tick,+$('#iv').value*60000)}
+function setRun(on,now=true){running=on;clearInterval(timer);timer=null;
+  if(on){if(now)tick();timer=setInterval(tick,+$('#iv').value*60000)}
   $('#toggle').textContent=on?'Pause':'Start tracking';$('#toggle').classList.toggle('on',on);
   $('#st').textContent=on?`Recording every ${$('#iv').value} min. Only while this app is running.`:'Paused';
   try{localStorage.setItem('ct-run',on?'1':'0');localStorage.setItem('ct-iv',$('#iv').value)}catch{}
+  drawTray(on)}
+async function drawTray(on){const ps=await D.permissions.state('menu-bar').catch(()=>'unavailable');$('#trayBtn').hidden=ps==='granted';if(ps!=='granted')return;
   D.tray.set({icon:trayIcon(),title:on?$('#iv').value+'m':'paused',toolTip:on?'Tracking your time':'Time tracking paused',
     menu:[{label:on?'Pause tracking':'Resume tracking',click:()=>setRun(!running)},{label:'Show window',click:()=>D.window.show()}]}).catch(()=>{})}
 $('#toggle').onclick=()=>setRun(!running);
-$('#iv').onchange=()=>{if(running)setRun(true)};
+$('#trayBtn').onclick=async()=>{const s=await D.permissions.request(['menu-bar']).catch(()=>({}));if(s['menu-bar']==='denied')D.permissions.manage().catch(()=>{});drawTray(running)};
+$('#iv').onchange=()=>{if(running)setRun(true,false)};
 
 function dayEntries(d){const k=dkey(d);return LOG.filter(e=>dkey(new Date(e.t))===k)}
 function totals(list){const m=new Map();list.forEach(e=>m.set(e.app,(m.get(e.app)||0)+e.m));return [...m.entries()].sort((a,b)=>b[1]-a[1])}

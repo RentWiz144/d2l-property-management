@@ -93,7 +93,7 @@ function drawIcon(){const c=document.createElement('canvas');c.width=c.height=25
   g.fillStyle='#fff';g.beginPath();g.arc(190,178,22,0,7);g.fill();return c.toDataURL('image/png')}
 
 async function call(method,path,{json,form}={}){if(!CFG.base)throw new Error('Connect Postiz first');
-  let cmd=`curl -sS -m 90 -X ${method} ${q(CFG.base+'/api/public/v1'+path)} -H @${q(HDR)} -w '\\n%{http_code}'`;
+  let cmd=`curl -sS -g -m 90 -X ${method} ${q(CFG.base+'/api/public/v1'+path)} -H @${q(HDR)} -w '\\n%{http_code}'`;
   if(json)cmd+=` -H 'Content-Type: application/json' --data-binary @-`;if(form)cmd+=` -F ${q('file=@'+form)}`;
   const r=await D.childProcess.exec(cmd,{timeout:120000,...(json?{input:JSON.stringify(json)}:{})});
   if(r.code)throw new Error((r.stderr||'').trim()||'network error');const out=r.stdout||'';const i=out.lastIndexOf('\n');const code=+out.slice(i+1),body=out.slice(0,i);
@@ -126,6 +126,7 @@ $('#when').onclick=e=>{const v=e.target.dataset.v;if(!v)return;when=v;[...$('#wh
 $('#send').onclick=async()=>{const out=$('#sendMsg');out.textContent='';const content=$('#txt').value.trim();const ids=[...$('#chs').querySelectorAll('input:checked')].map(i=>i.value);
   if(!content)return msg(out,'Write the post first.');if(!ids.length)return msg(out,'Pick at least one channel.');
   let date=new Date();if(when==='schedule'){if(!$('#dt').value)return msg(out,'Pick a date and time.');date=new Date($('#dt').value);if(date<new Date())return msg(out,'That time is in the past.')}
+  if(!$('#img').files[0]&&ids.some(id=>/^instagram/.test(CH.find(x=>x.id===id)?.identifier||'')))return msg(out,'Instagram needs an image or video. Add one or untick Instagram.');
   $('#send').disabled=true;
   try{let image=[];const f=$('#img').files[0];
     if(f){if(f.size>50*1024*1024)throw new Error('File is over 50 MB');const path=`${TMPD}/${Date.now()}-${f.name.replace(/[^\w.-]/g,'_')}`;
@@ -141,7 +142,7 @@ function alert2(t){msg($('#sendMsg'),t)}
 $('#refresh').onclick=refresh;$('#settingsBtn').onclick=()=>{$('#setup').hidden=!$('#setup').hidden;$('#base').value=CFG.base||''};
 $('#saveCfg').onclick=async()=>{const base=$('#base').value.trim().replace(/\/+$/,'').replace(/\/api\/public\/v1$/,'');const key=$('#pkey').value.trim();const out=$('#cfgMsg');
   if(!/^https:\/\/[^\s'"]+$/.test(base))return msg(out,'Use the full https:// address of your Postiz.');
-  if(key){if(/\s/.test(key))return msg(out,'The key has spaces in it.');await D.fs.writeFile(HDR,'Authorization: '+key+'\n');await D.childProcess.exec(`chmod 600 ${q(HDR)}`)}
+  if(key){if(/\s/.test(key))return msg(out,'The key has spaces in it.');const w=await D.childProcess.exec(`umask 077 && mkdir -p ${q(HOME()+'/.chozen')} && chmod 700 ${q(HOME()+'/.chozen')} && cat > ${q(HDR)} && chmod 600 ${q(HDR)}`,{input:'Authorization: '+key+'\n'});if(w.code)return msg(out,'Could not save the key: '+(w.stderr||w.code))}
   if(!await D.fs.exists(HDR))return msg(out,'Paste your API key.');
   CFG={base};await D.fs.writeFile(HOME()+'/.chozen/postiz.json',JSON.stringify(CFG));$('#pkey').value='';
   try{await loadChannels();msg(out,`Connected. ${CH.length} channels found.`,true);$('#setup').hidden=true;loadPosts()}catch(e){msg(out,'Saved, but the test failed: '+e.message)}};

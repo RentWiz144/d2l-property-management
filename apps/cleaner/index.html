@@ -87,7 +87,7 @@ const q=s=>"'"+String(s).replace(/'/g,"'\\''")+"'";
 const fmt=kb=>kb>=1048576?(kb/1048576).toFixed(1)+' GB':kb>=1024?(kb/1024).toFixed(0)+' MB':Math.max(kb,1)+' KB';
 const PROTECT_APPS=['Claude','Finder','Dock','SystemUIServer','loginwindow','WindowServer','ControlCenter','NotificationCenter','Spotlight'];
 const PROTECT_CACHE=/^(com\.apple\.|CloudKit|com\.anthropic|Claude|claude|Homebrew$)/;
-let D=null,HOME='',TMP='',data={caches:[],temps:[],apps:[]};
+let D=null,HOME='',TMP='',RHOME='',RTMP='',data={caches:[],temps:[],apps:[]};
 
 function drawIcon(){const c=document.createElement('canvas');c.width=c.height=256;const g=c.getContext('2d');
   g.fillStyle='#00a86b';g.beginPath();g.roundRect(16,16,224,224,48);g.fill();
@@ -113,6 +113,7 @@ async function gate(d,msg){const g=$('#gate');g.hidden=false;g.textContent='';co
 
 async function start(){$('#app').hidden=false;$('#bar').hidden=false;
   HOME=(await D.os.homedir()).replace(/\/$/,'');TMP=(await D.os.tmpdir()).replace(/\/$/,'');
+  RHOME=await D.fs.realpath(HOME).catch(()=>HOME);RTMP=await D.fs.realpath(TMP).catch(()=>TMP);
   await D.fs.mkdir(HOME+'/.chozen',{recursive:true}).catch(()=>{});
   if((await D.os.platform())!=='darwin'){$('#status').textContent='Built for macOS. Commands may not work on this system.'}}
 
@@ -127,19 +128,19 @@ async function health(){
   $('#health').innerHTML='';for(const [b,s] of cells){const d=document.createElement('div'),bb=document.createElement('b'),sp=document.createElement('span');bb.textContent=b;sp.textContent=s;d.append(bb,sp);$('#health').append(d)}}
 
 async function scanCaches(){const out=await sh(`cd ${q(HOME+'/Library/Caches')} && du -sk -- * 2>/dev/null`,120000);
-  return out.split('\n').filter(Boolean).map(l=>{const i=l.indexOf('\t');const kb=+l.slice(0,i),name=l.slice(i+1);
+  return out.split('\n').filter(l=>/^\d+\t/.test(l)).map(l=>{const i=l.indexOf('\t');const kb=+l.slice(0,i),name=l.slice(i+1);
     const prot=PROTECT_CACHE.test(name);return {path:HOME+'/Library/Caches/'+name,label:name,kb,prot,on:!prot&&kb>=10240}}).sort((a,b)=>b.kb-a.kb)}
 async function scanTemps(){
   const t=await sh(`cd ${q(TMP)} && find . -mindepth 1 -maxdepth 1 -mtime +3 -not -name 'com.apple.*' -not -iname '*claude*' -exec du -sk {} + 2>/dev/null`,120000);
   const l=await sh(`find ${q(HOME+'/Library/Logs')} -type f -mtime +14 -exec du -k {} + 2>/dev/null`,120000);
-  const a=t.split('\n').filter(Boolean).map(x=>{const i=x.indexOf('\t');const p=x.slice(i+1).replace(/^\.\//,'');return {path:TMP+'/'+p,label:'temp: '+p,kb:+x.slice(0,i),on:true}});
-  const b=l.split('\n').filter(Boolean).map(x=>{const i=x.indexOf('\t');const p=x.slice(i+1);return {path:p,label:'log: '+p.replace(HOME+'/Library/Logs/',''),kb:+x.slice(0,i),on:true}});
+  const a=t.split('\n').filter(l=>/^\d+\t/.test(l)).map(x=>{const i=x.indexOf('\t');const p=x.slice(i+1).replace(/^\.\//,'');return {path:TMP+'/'+p,label:'temp: '+p,kb:+x.slice(0,i),on:true}});
+  const b=l.split('\n').filter(l=>/^\d+\t/.test(l)).map(x=>{const i=x.indexOf('\t');const p=x.slice(i+1);return {path:p,label:'log: '+p.replace(HOME+'/Library/Logs/',''),kb:+x.slice(0,i),on:true}});
   return [...a,...b].sort((x,y)=>y.kb-x.kb)}
 async function scanApps(){const out=await sh(`ps -axo rss=,pcpu=,comm=`);const m=new Map();
   for(const l of out.split('\n')){const r=l.trim().match(/^(\d+)\s+([\d.]+)\s+(.*)$/);if(!r)continue;
     const a=r[3].match(/^(\/(?:Users\/[^/]+\/)?Applications\/(?:[^/]+\/)*?([^/]+)\.app)\//);if(!a)continue;
     const name=a[2];const e=m.get(name)||{label:name,kb:0,cpu:0,procs:0};e.kb+=+r[1];e.cpu+=+r[2];e.procs++;m.set(name,e)}
-  return [...m.values()].map(e=>({...e,prot:PROTECT_APPS.includes(e.label),on:false})).sort((a,b)=>b.kb-a.kb)}
+  return [...m.values()].map(e=>({...e,prot:PROTECT_APPS.includes(e.label)||/^ChoZen/i.test(e.label),on:false})).sort((a,b)=>b.kb-a.kb)}
 
 function render(key){const box=$('#'+key);box.textContent='';const list=data[key];
   if(!list.length){box.innerHTML='<div class="empty">Nothing found.</div>';return}
@@ -156,7 +157,7 @@ $('#scan').onclick=async()=>{const b=$('#scan');b.disabled=true;$('#status').tex
   try{await health();[data.caches,data.temps,data.apps]=await Promise.all([scanCaches(),scanTemps(),scanApps()]);['caches','temps','apps'].forEach(render);tally();$('#status').textContent='Scanned '+new Date().toLocaleTimeString()}
   catch(e){$('#status').textContent='Scan failed: '+e.message}finally{b.disabled=false}};
 
-function allowed(real){return [HOME+'/Library/Caches/',HOME+'/Library/Logs/',TMP+'/'].some(p=>real.startsWith(p)&&real.length>p.length)}
+function allowed(real){return [RHOME+'/Library/Caches/',RHOME+'/Library/Logs/',RTMP+'/'].some(p=>real.startsWith(p)&&real.length>p.length)}
 $('#act').onclick=()=>{const f=[...data.caches,...data.temps].filter(x=>x.on),a=data.apps.filter(x=>x.on);
   $('#dT').textContent='Confirm cleanup';$('#dP').textContent=`${f.length} items will be moved to the Trash (you can still restore them from there). ${a.length} apps will be asked to quit.`;
   const ul=$('#dL');ul.textContent='';[...a.map(x=>'Quit '+x.label),...f.map(x=>'Trash '+x.label+' ('+fmt(x.kb)+')')].forEach(t=>{const li=document.createElement('li');li.textContent=t;ul.append(li)});$('#dlg').classList.add('on')};
@@ -164,7 +165,8 @@ $('#dNo').onclick=()=>$('#dlg').classList.remove('on');
 $('#dGo').onclick=async()=>{$('#dlg').classList.remove('on');$('#act').disabled=true;let ok=0,fail=0,kb=0;
   for(const x of data.apps.filter(x=>x.on&&!x.prot)){try{await sh(`osascript -e ${q('quit app "'+x.label.replace(/"/g,'')+'"')}`,20000);log('Quit '+x.label);ok++}catch(e){log('Could not quit '+x.label+': '+e.message);fail++}}
   for(const x of [...data.caches,...data.temps].filter(x=>x.on&&!x.prot)){
-    try{const real=await D.fs.realpath(x.path);if(!allowed(real))throw new Error('outside allowed folders, skipped');await D.shell.trashItem(real);log('Trashed '+real);ok++;kb+=x.kb}
+    try{if((await D.fs.lstat(x.path)).isSymbolicLink)throw new Error('symlink, skipped');const real=await D.fs.realpath(x.path);if(!allowed(real))throw new Error('outside allowed folders, skipped');
+      const top=real.startsWith(RHOME+'/Library/Caches/')?real.slice((RHOME+'/Library/Caches/').length).split('/')[0]:'';if(top&&PROTECT_CACHE.test(top))throw new Error('protected cache, skipped');await D.shell.trashItem(real);log('Trashed '+real);ok++;kb+=x.kb}
     catch(e){log('Skipped '+x.path+': '+e.message);fail++}}
   const msg=`Cleanup done: ${ok} actions, ${fmt(kb)} moved to Trash${fail?`, ${fail} skipped (see log)`:''}.`;$('#status').textContent=msg;
   D.notification?.show({body:msg}).catch(()=>{});$('#scan').click()};
