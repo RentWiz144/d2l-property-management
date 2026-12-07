@@ -1,0 +1,90 @@
+{
+ "url": "https://www.instagram.com/reel/DgSGb6bPrIF/",
+ "platform": "instagram",
+ "creator": "kaicamaro (A KID WITH A VISION)",
+ "published": "2026-11-28",
+ "duration_seconds": 59.14,
+ "views": null,
+ "caption": "AI tech packs just changed the game for clothing brands.\n\nI just uploaded a picture of my clothing mockup and the AI generated technical drawings, found the garments sizing, noted all the materials, and even found the Pantone colors, all in under 2 minutes.\n\nIf you want a FREE trial for this exact software comment “TECH” and I’ll send it through 🫡",
+ "language": "en",
+ "route_used": "apple_yang/instagram-transcripts-scraper (Apify), first live run of this route",
+ "cost_usd": null,
+ "transcript_text": "just want to show you guys how crazy this ai tech pack maker is watch i'm just going to upload a front and back view of this puffer jacket mock-up and you can see here it's already gone ahead and detected what the garment is then once it knows what the product is it updates the measurement table to match and then i can create these technical line drawings of the garment just by clicking a single button and it will automatically apply these measurement lines that you can adjust and play around with but here's the crazy part if i click this measurement finder button it'll open up this box now i'm going to go to represents website and get this picture of a puffer jacket on a model along with the model's height and upload it to the box and then i'm going to click analyze measurements and it gives you the exact measurements of that jacket without even seeing it in person and i've tested this and i know the measurements are pretty much spot on then just click import and it will import all the sizing which you can make adjustments to but then if you scroll down to the materials and details section and click this auto detect details button it'll generate images of the garments details and name them without you having to take individual pictures of each detail and it can even detect the garments pantone colors with the click of a button if you want a free trial link to play around with it just comment tech and i'll send it through",
+ "segments": [
+  {
+   "start": 0,
+   "end": 3.96,
+   "text": "just want to show you guys how crazy this ai tech pack maker is watch i'm just going to upload a"
+  },
+  {
+   "start": 3.96,
+   "end": 8.12,
+   "text": "front and back view of this puffer jacket mock-up and you can see here it's already gone ahead and"
+  },
+  {
+   "start": 8.12,
+   "end": 11.94,
+   "text": "detected what the garment is then once it knows what the product is it updates the measurement"
+  },
+  {
+   "start": 11.94,
+   "end": 15.74,
+   "text": "table to match and then i can create these technical line drawings of the garment just"
+  },
+  {
+   "start": 15.74,
+   "end": 18.88,
+   "text": "by clicking a single button and it will automatically apply these measurement lines"
+  },
+  {
+   "start": 18.88,
+   "end": 22.44,
+   "text": "that you can adjust and play around with but here's the crazy part if i click this measurement"
+  },
+  {
+   "start": 22.44,
+   "end": 26.54,
+   "text": "finder button it'll open up this box now i'm going to go to represents website and get this picture"
+  },
+  {
+   "start": 26.54,
+   "end": 30.38,
+   "text": "of a puffer jacket on a model along with the model's height and upload it to the box and then"
+  },
+  {
+   "start": 30.38,
+   "end": 34.18,
+   "text": "i'm going to click analyze measurements and it gives you the exact measurements of that jacket without"
+  },
+  {
+   "start": 34.18,
+   "end": 38,
+   "text": "even seeing it in person and i've tested this and i know the measurements are pretty much spot on then"
+  },
+  {
+   "start": 38,
+   "end": 42.3,
+   "text": "just click import and it will import all the sizing which you can make adjustments to but then if you"
+  },
+  {
+   "start": 42.3,
+   "end": 46.74,
+   "text": "scroll down to the materials and details section and click this auto detect details button it'll"
+  },
+  {
+   "start": 46.74,
+   "end": 51.24,
+   "text": "generate images of the garments details and name them without you having to take individual pictures"
+  },
+  {
+   "start": 51.24,
+   "end": 55.66,
+   "text": "of each detail and it can even detect the garments pantone colors with the click of a button if you"
+  },
+  {
+   "start": 55.66,
+   "end": 58.94,
+   "text": "want a free trial link to play around with it just comment tech and i'll send it through"
+  }
+ ]
+}
