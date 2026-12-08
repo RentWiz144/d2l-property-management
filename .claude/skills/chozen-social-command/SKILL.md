@@ -40,7 +40,7 @@ Learned from ChoZen's own historical engagement data (America/Detroit). Use thes
 | Thu | 10:45a | 10:00a | 5:00p | 6:00p |
 | Fri | 10:45a | 10:00a | 12:00p | 1:00p |
 
-Stagger platforms 15–60 min; never fire all at the identical minute. **Shabbat gate — non-negotiable:** nothing publishes Friday sundown → Saturday sundown (use 18:00 Fri–20:00 Sat as the safe buffer). Move violating slots to Saturday 21:00+ or Sunday morning.
+Stagger platforms 15–60 min; never fire all at the identical minute. **Shabbat gate — non-negotiable, every platform:** nothing publishes Friday sundown → Saturday sundown. Shutdown is **Friday 17:00 to Saturday 22:00 America/Detroit, all year** (Amoz's rule, set 2026-12-08; Detroit sunset is about 17:00 in December). Move violating slots to Sunday morning. `youtube/lib/shabbat.js` is the reference implementation.
 
 ## Media playbook (no scheduler = no media host, so bring your own)
 
@@ -81,6 +81,10 @@ Test organically first; put money only behind proven winners.
 3. Write the hypothesis in the ledger BEFORE results exist.
 4. Judge after the settle window (48h IG/FB/Threads; 72h+ TikTok/YouTube). Winner needs a ≥25% gap on the primary metric; closer is a TIE — say so.
 5. Winner becomes the next control and the paid-boost candidate. Record one plain-sentence learning so it compounds.
+
+## Workflow: YouTube growth loop
+
+YouTube Shorts follow `references/youtube-growth.md`: the duplicate gate, the 4:1 value-to-product mix, the three pillars, packaging, and the weekly scorecard. **Before any YouTube payload is proposed or queued for ChoZen Publisher — by a person, this skill, or a scheduled task — `node youtube/plan-check.js` and `node youtube/dedupe.js --check "<title>"` must both exit 0.** Never queue a file or title that has been uploaded before.
 
 ## Division of labor with other ChoZen skills
 
