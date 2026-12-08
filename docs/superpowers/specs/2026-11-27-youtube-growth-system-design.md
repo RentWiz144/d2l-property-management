@@ -188,3 +188,27 @@ setting comes from that scorecard.
 
 File layout inside `youtube/`, CLI flag parsing, report formatting, and the
 wording of the skill additions, within the rules above.
+
+## Revision 2026-12-08 (owner decisions after independent review)
+
+Review verdict PASS_WITH_FIXES (review file in the project's shared files,
+`youtube-growth/plan-review-2026-12-08.md`). Changes adopted:
+
+1. **Pillars for the first test** (owner's choice, replaces the five
+   brand-state pillars): `fitness50` (Health & Fitness over 50), `watchman`
+   (the plight of the Israelites; Amoz The Watchman teaching), `collection`
+   (ChoZen Collection brand content, not ads). `product` stays the ad tag at
+   the 4:1 mix. Three pillars over two weeks gives about 3 Shorts each, so the
+   verdict threshold of 3 is reachable.
+2. **Shabbat window:** Friday 17:00 to Saturday 22:00 America/Detroit (owner's
+   rule). Applies to every platform in `chozen-social-command`, not only YouTube.
+3. **Format column:** `plan.csv` gains an optional `format` (`ai` or
+   `camera`) so the scorecard can compare Seedance clips with owner-filmed
+   Shorts if the owner chooses a split test.
+4. **Subscribers:** optional `youtube/ledger/subs.csv` (`date,subscribers`),
+   typed in by the owner from YouTube Studio. The scorecard prints the change
+   or `n/a`. Nothing is estimated.
+5. **Gate on the scheduler:** the skill reference tells any scheduled task
+   that queues YouTube payloads to run `plan-check.js` and `dedupe.js --check`
+   first. The owner still confirms the ChoZen Publisher queue is cleared of
+   repeats; the assistant has no access to that queue.

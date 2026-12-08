@@ -208,3 +208,13 @@ Content of the reference, in this order: what the Nov 2026 evidence showed; the 
 1. Unlist the duplicates in YouTube Studio and remove repeated YouTube entries from the ChoZen Publisher queue.
 2. Run the Shorts generation with `--confirm`, add the hook text, and queue from the calendar.
 3. Come back in a week for the first real scorecard.
+
+## Revision 2026-12-08
+
+See the spec's revision section. Overrides to the Global Constraints above:
+pillars are `fitness50`, `watchman`, `collection`, plus `product`; the Shabbat
+window starts Friday 17:00; `plan.csv` headers gain a trailing `format`
+column; the scorecard also reads optional `subs.csv` and groups by `format`.
+Shabbat tests use 17:00 boundaries (2026-11-27T22:00Z true, 21:59Z false;
+2026-07-03T21:00Z true, 20:59Z false; plan rows 2026-12-04 17:30 flagged,
+16:30 not). The first calendar starts Sunday 2026-12-13.
