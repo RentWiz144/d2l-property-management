@@ -76,6 +76,10 @@ function buildScorecard({ snapshots, plan = [], status = [], subs = [], now = ne
 
   const notes = [];
   if (!snapshots.length) notes.push('No snapshots in the ledger.');
+  if (newest) {
+    const age = Math.floor((Date.parse(`${detroitParts(now).ymd}T00:00:00Z`) - Date.parse(`${newest}T00:00:00Z`)) / 864e5);
+    if (age > 7) notes.push(`Newest snapshot is ${age} days old (${newest}). Run node youtube/snapshot.js from a machine that can reach youtube.com.`);
+  }
   if (dates.length < 2) notes.push('Only one snapshot date, so no view changes yet.');
   if (!plan.length) notes.push('No plan.csv rows, so no baseline.');
   else if (baseline === null) notes.push(`No planned Short is ${MIN_AGE_HOURS}h old yet, so no baseline.`);

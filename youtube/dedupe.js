@@ -8,6 +8,7 @@ const { normalizeTitle } = require('./lib/feed');
 const ledger = require('./lib/ledger');
 
 const v = x => (x === null || x === undefined ? 0 : x);
+const views = x => (x === null || x === undefined ? 'n/a views' : `${x} view${x === 1 ? '' : 's'}`);
 
 function findDuplicates(entries) {
   const groups = new Map();
@@ -41,8 +42,8 @@ function report(groups, date) {
   lines.push(`${groups.length} titles uploaded more than once. Unlist ${total} videos in YouTube Studio; keep one of each (most views, oldest on a tie).`, '');
   for (const g of groups) {
     lines.push(`## ${g.keep.title}`, '');
-    lines.push(`- KEEP ${g.keep.videoId} (${v(g.keep.views)} views) https://youtube.com/shorts/${g.keep.videoId}`);
-    for (const u of g.unlist) lines.push(`- unlist ${u.videoId} (${u.views === null ? 'n/a' : u.views} views, ${u.published}) https://youtube.com/shorts/${u.videoId}`);
+    lines.push(`- KEEP ${g.keep.videoId} (${views(g.keep.views)}) https://youtube.com/shorts/${g.keep.videoId}`);
+    for (const u of g.unlist) lines.push(`- unlist ${u.videoId} (${views(u.views)}, ${u.published}) https://youtube.com/shorts/${u.videoId}`);
     lines.push('');
   }
   return lines.join('\n');

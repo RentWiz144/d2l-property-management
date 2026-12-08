@@ -77,3 +77,8 @@ test('missing subscribers prints n/a and a gap', () => {
   assert.strictEqual(sc.subscribers.latest, null);
   assert.match(renderReport(sc, '2026-12-20'), /Subscribers: n\/a/);
 });
+
+test('stale newest snapshot is named in the gaps', () => {
+  const sc = buildScorecard({ snapshots: [{ date: '2026-11-27', videoId: 'x', title: 'X', published: '2026-11-20T00:00:00Z', views: 1, likes: 0 }], now: NOW });
+  assert.ok(sc.notes.some(n => /23 days old/.test(n)), sc.notes.join('\n'));
+});

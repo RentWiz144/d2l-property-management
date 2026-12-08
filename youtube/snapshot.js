@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 'use strict';
 // Fetch the public upload feed and append one row per video to youtube/ledger/snapshots.jsonl.
-// Usage: node youtube/snapshot.js [--file <xml>] [--dir <ledger>]
+// Usage: node youtube/snapshot.js [--file <xml> [--date YYYY-MM-DD]] [--dir <ledger>]
+// --date labels a saved feed with the day it was fetched; only allowed with --file.
 // The only network call in youtube/ is a GET on FEED_URL.
 const fs = require('fs');
 const { parseFeed } = require('./lib/feed');
@@ -28,7 +29,10 @@ async function main(args) {
     if (res.status !== 200) throw new Error(`feed fetch failed: HTTP ${res.status}`);
     xml = await res.text();
   }
-  const date = detroitParts(new Date()).ymd;
+  const given = ledger.argValue(args, '--date', null);
+  if (given && !file) throw new Error('--date is only allowed with --file');
+  if (given && !/^\d{4}-\d{2}-\d{2}$/.test(given)) throw new Error('--date must be YYYY-MM-DD');
+  const date = given || detroitParts(new Date()).ymd;
   const n = runSnapshot({ xml, date, dir });
   console.log(`Snapshot ${date}: ${n} videos written to ${dir}/snapshots.jsonl${file ? ` (from file ${file})` : ''}`);
 }

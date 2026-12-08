@@ -60,3 +60,12 @@ test('CLI snapshot --file works and exits 1 on an empty file', () => {
   assert.strictEqual(bad.status, 1);
   assert.deepStrictEqual(fs.readdirSync(d2), []);
 });
+
+test('CLI snapshot --date labels a saved feed; refused without --file', () => {
+  const d = tmp();
+  const r = spawnSync(process.execPath, ['youtube/snapshot.js', '--file', FIX, '--date', '2026-11-27', '--dir', d], { cwd: ROOT, encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.ok(ledger.readSnapshots(d).every(x => x.date === '2026-11-27'));
+  const bad = spawnSync(process.execPath, ['youtube/snapshot.js', '--date', '2026-11-27', '--dir', tmp()], { cwd: ROOT, encoding: 'utf8' });
+  assert.strictEqual(bad.status, 1);
+});

@@ -3,6 +3,8 @@
 // Usage: node brand/textures/generate.js            -> dry run: prints plan + cost, sends nothing
 //        node brand/textures/generate.js --confirm  -> creates tasks, polls, downloads MP4s to brand/textures/out/
 //        --only liquid-chrome                       -> limit to one clip
+//        --config youtube/shorts/prompts.json       -> use another prompt file (default: prompts.json beside this script)
+//        --out <dir>                                -> output folder (default: out/ beside the config file)
 // Needs env KIE_API_KEY (set in the cloud environment's Network secrets / env vars).
 const fs = require('fs');
 const path = require('path');
@@ -15,8 +17,13 @@ const args = process.argv.slice(2);
 const confirm = args.includes('--confirm');
 const onlyIdx = args.indexOf('--only');
 const only = onlyIdx >= 0 ? args[onlyIdx + 1] : null;
+const flag = (name, fallback) => { const i = args.indexOf(name); return i >= 0 && args[i + 1] ? args[i + 1] : fallback; };
+const configPath = path.resolve(flag('--config', path.join(__dirname, 'prompts.json')));
+const outDir = path.resolve(flag('--out', path.join(path.dirname(configPath), 'out')));
 
-const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, 'prompts.json'), 'utf8'));
+let cfg;
+try { cfg = JSON.parse(fs.readFileSync(configPath, 'utf8')); }
+catch (e) { console.error(`Cannot read config ${configPath}: ${e.message}`); process.exit(1); }
 const clips = cfg.clips.filter(c => !only || c.id === only);
 if (!clips.length) { console.error(`No clip with id "${only}".`); process.exit(1); }
 
@@ -46,7 +53,6 @@ async function api(method, url, body) {
 }
 
 (async () => {
-  const outDir = path.join(__dirname, 'out');
   fs.mkdirSync(outDir, { recursive: true });
   for (const p of plan) {
     const input = { prompt: p.prompt, resolution: p.resolution, aspect_ratio: p.aspect_ratio, duration: p.duration, generate_audio: p.generate_audio };

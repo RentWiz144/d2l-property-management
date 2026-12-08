@@ -1,0 +1,26 @@
+{
+  "model": "bytedance/seedance-2",
+  "defaults": { "resolution": "720p", "aspect_ratio": "9:16", "duration": 8, "generate_audio": false },
+  "clips": [
+    {
+      "id": "yt-coll-fringes",
+      "prompt": "Vertical close-up, handheld with slight drift. A man's dark charcoal top hanging on a worn wooden peg; at the hem corners hang knotted fringes, each with a single ribband of blue thread. Cool window light from the left against a warm lamp glow from the right. Off-center framing, shallow depth of field, fine film grain, slight edge softness. Calm and reverent. No text, no logos, no watermark."
+    },
+    {
+      "id": "yt-fit50-caleb",
+      "prompt": "Vertical medium-wide shot. A man in his sixties with a gray beard and weathered skin climbs a steep rocky hillside at dawn with steady, deliberate steps, breathing hard but unbroken. He wears a dark top with fringes at the hem, each fringe with a ribband of blue. Cool dawn sky behind him, warm low sun catching his face. Camera slightly below him, off-center, fine grain. Determined, quiet strength, not hype. No text, no logos."
+    },
+    {
+      "id": "yt-watchman-ezek33",
+      "prompt": "Vertical shot. A lone man stands on an old weathered stone city wall at dusk, looking out over a dark valley, wind moving his long garment; fringes with a ribband of blue at the hem move in the wind. Cold blue dusk against a warm torch glow beside him. Composition off-center with heavy negative space of sky, slight camera tilt, film grain. Watchful, grave, steady. No text, no logos."
+    },
+    {
+      "id": "yt-coll-sabbath",
+      "prompt": "Vertical still-life shot, camera locked. A simple wooden table by a window at sundown: two lit candles, a folded dark cloth with fringes and a ribband of blue, an open old book. The sun sinks behind the window, cool blue evening light meeting warm candlelight. Small imperfections: wax drips, a worn table edge. Fine grain. Peaceful, set apart. No people, no text, no logos."
+    },
+    {
+      "id": "yt-fit50-psalm92",
+      "prompt": "Vertical close-up. The strong, weathered hands of a man in his late fifties pick ripe fruit from a tree branch and place it in a woven basket; his forearms show veins and age spots. His sleeve hem shows fringes with a ribband of blue. Morning shade, cool green light against warm sun patches. Off-center framing, shallow depth of field, film grain. Grounded, thankful, strong. No text, no logos."
+    }
+  ]
+}
