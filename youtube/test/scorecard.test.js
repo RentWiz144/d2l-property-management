@@ -82,3 +82,45 @@ test('stale newest snapshot is named in the gaps', () => {
   const sc = buildScorecard({ snapshots: [{ date: '2026-11-27', videoId: 'x', title: 'X', published: '2026-11-20T00:00:00Z', views: 1, likes: 0 }], now: NOW });
   assert.ok(sc.notes.some(n => /23 days old/.test(n)), sc.notes.join('\n'));
 });
+
+test('age is measured at snapshot time, not run time', () => {
+  // Published 2026-12-18 00:00Z; snapshot 2026-12-19 (Detroit day starts 05:00Z) = 29h old, though run 10 days later.
+  const snap = { date: '2026-12-19', videoId: 'a', title: 'A', published: '2026-12-18T00:00:00Z', views: 9, likes: 0 };
+  const plan = [{ pillar: 'fitness50', title: 'A', video_id: 'a' }];
+  const sc = buildScorecard({ snapshots: [snap], plan, now: new Date('2026-12-29T12:00:00Z') });
+  assert.strictEqual(Math.round(sc.videos[0].ageHours), 29);
+  assert.strictEqual(sc.baseline, null);
+  const withFetch = buildScorecard({ snapshots: [{ ...snap, fetchedAt: '2026-12-21T06:00:00Z' }], plan, now: new Date('2026-12-29T12:00:00Z') });
+  assert.strictEqual(withFetch.baseline, 9);
+});
+
+test('title fallback join, bad subs rows and file-sourced snapshot are reported', () => {
+  const snap = { date: '2026-12-20', videoId: 'z', title: 'Knees at 55 #shorts', published: ago(200), views: 4, likes: 0, source: 'file:x.xml' };
+  const sc = buildScorecard({ snapshots: [snap], plan: [{ pillar: 'fitness50', title: 'Knees at 55', video_id: '' }],
+    subs: [{ date: '2026-12-20', subscribers: 'about 40' }], now: NOW });
+  assert.strictEqual(sc.videos[0].pillar, 'fitness50');
+  assert.strictEqual(sc.subscribers.latest, null);
+  assert.ok(sc.notes.some(n => /subs\.csv skipped/.test(n)));
+  assert.ok(sc.notes.some(n => /saved file \(x\.xml\)/.test(n)));
+  assert.ok(!sc.notes.some(n => /not found in the feed/.test(n)));
+});
+
+test('CLI: same-day rerun does not turn BELOW into KILL', () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const { spawnSync } = require('child_process');
+  const { toCsv } = require('../lib/csv');
+  const { PLAN_HEADERS } = require('../lib/ledger');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yt-')), out = fs.mkdtempSync(path.join(os.tmpdir(), 'yt-'));
+  const now = Date.now(), snapDate = new Date(now).toISOString().slice(0, 10);
+  const rows = [], plan = [];
+  [['fitness50', 100], ['fitness50', 120], ['fitness50', 140], ['watchman', 10], ['watchman', 20], ['watchman', 30]].forEach(([p, v], i) => {
+    rows.push({ date: snapDate, videoId: `c${i}`, title: `C ${i}`, published: new Date(now - 200 * 3.6e6).toISOString(), views: v, likes: 0, fetchedAt: new Date(now).toISOString() });
+    plan.push({ pillar: p, title: `C ${i}`, video_id: `c${i}`, hook: 'h', subscribe_reason: 's' });
+  });
+  fs.writeFileSync(path.join(dir, 'snapshots.jsonl'), rows.map(r => JSON.stringify(r)).join('\n') + '\n');
+  fs.writeFileSync(path.join(dir, 'plan.csv'), toCsv(plan, PLAN_HEADERS));
+  const ROOT = path.join(__dirname, '..', '..');
+  const run = () => { const r = spawnSync(process.execPath, ['youtube/scorecard.js', '--dir', dir, '--out', out], { cwd: ROOT, encoding: 'utf8' }); assert.strictEqual(r.status, 0, r.stderr); return JSON.parse(fs.readFileSync(path.join(out, 'verdicts.json'), 'utf8')).verdicts; };
+  assert.strictEqual(run().watchman, 'BELOW');
+  assert.strictEqual(run().watchman, 'BELOW');
+});

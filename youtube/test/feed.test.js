@@ -36,3 +36,8 @@ test('empty feed and missing statistics', () => {
   assert.strictEqual(e[0].likes, null);
   assert.strictEqual(e[0].title, 'T & U');
 });
+
+test('out-of-range numeric entities are left as text', () => {
+  assert.strictEqual(decodeEntities('a&#99999999;b'), 'a&#99999999;b');
+  assert.strictEqual(parseFeed('<feed><entry><yt:videoId>q</yt:videoId><title>x&#99999999;</title></entry></feed>')[0].title, 'x&#99999999;');
+});

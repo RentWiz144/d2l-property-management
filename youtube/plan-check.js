@@ -30,7 +30,10 @@ function checkPlan(planRows, entries) {
     }
     if (!FORMATS.includes((r.format || '').trim())) add(row, 'format', `format "${r.format}" must be ai, camera or empty`);
 
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(r.date || '') || !/^\d{1,2}:\d{2}$/.test(r.time || '')) {
+    const tm = /^(\d{1,2}):(\d{2})$/.exec(r.time || '');
+    const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(r.date || '');
+    const validDate = dm && (() => { const d = new Date(Date.UTC(+dm[1], +dm[2] - 1, +dm[3])); return d.getUTCMonth() === +dm[2] - 1 && d.getUTCDate() === +dm[3]; })();
+    if (!validDate || !tm || +tm[1] > 23 || +tm[2] > 59) {
       add(row, 'missing', `date/time "${r.date} ${r.time}" must be YYYY-MM-DD and HH:MM`);
     } else if (inShabbatWindow(detroitToDate(r.date, r.time))) {
       add(row, 'shabbat', `${r.date} ${r.time} Detroit is inside Friday 17:00 to Saturday 22:00`);

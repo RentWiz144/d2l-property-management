@@ -66,3 +66,27 @@ test('format', () => {
   p[0].format = 'video';
   assert.deepStrictEqual(rules(checkPlan(p, [])), ['format']);
 });
+
+test('impossible dates and times are rejected', () => {
+  const p = clean(); p[0].time = '99:99';
+  assert.deepStrictEqual(rules(checkPlan(p, [])), ['missing']);
+  const q = clean(); q[0].date = '2026-02-30';
+  assert.deepStrictEqual(rules(checkPlan(q, [])), ['missing']);
+});
+
+test('CLI exit codes', () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const { spawnSync } = require('child_process');
+  const { writePlan } = require('../lib/ledger');
+  const ROOT = path.join(__dirname, '..', '..');
+  const run = d => spawnSync(process.execPath, ['youtube/plan-check.js', '--dir', d], { cwd: ROOT, encoding: 'utf8' }).status;
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'yt-'));
+  assert.strictEqual(run(empty), 2);
+  const good = fs.mkdtempSync(path.join(os.tmpdir(), 'yt-'));
+  writePlan(good, clean());
+  assert.strictEqual(run(good), 0);
+  const bad = fs.mkdtempSync(path.join(os.tmpdir(), 'yt-'));
+  const p = clean(); p[0].time = '17:30'; p[0].date = '2026-12-04';
+  writePlan(bad, p);
+  assert.strictEqual(run(bad), 2);
+});

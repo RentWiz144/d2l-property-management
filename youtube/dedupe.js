@@ -56,7 +56,8 @@ function main(args) {
   if (args.includes('--check')) {
     const title = ledger.argValue(args, '--check', null);
     if (!title) { console.error('Usage: --check "<title>"'); return 1; }
-    const r = checkTitle(title, entries, ledger.readPlan(dir).filter(p => p.title !== title));
+    // Checks uploads only; repeats inside plan.csv are plan-check's job, so the title's own plan row never trips it.
+    const r = checkTitle(title, entries, []);
     if (r.ok) { console.log(`OK: "${title}" is unused.`); return 0; }
     console.log(`DUPLICATE: "${title}" matches ${r.match}`);
     return 2;

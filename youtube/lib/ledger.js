@@ -19,11 +19,12 @@ function readSnapshots(dir = DEFAULT_DIR) {
     .split('\n').filter(l => l.trim()).map(l => JSON.parse(l));
 }
 
-function writeSnapshot(dir = DEFAULT_DIR, date, entries) {
+function writeSnapshot(dir = DEFAULT_DIR, date, entries, meta = {}) {
   fs.mkdirSync(dir, { recursive: true });
   const kept = readSnapshots(dir).filter(r => r.date !== date);
   const rows = kept.concat(entries.map(e => ({
     date, videoId: e.videoId, title: e.title, published: e.published, views: e.views, likes: e.likes,
+    ...(meta.source ? { source: meta.source } : {}), ...(meta.fetchedAt ? { fetchedAt: meta.fetchedAt } : {}),
   })));
   fs.writeFileSync(path.join(dir, 'snapshots.jsonl'), rows.map(r => JSON.stringify(r)).join('\n') + '\n');
   return entries.length;

@@ -66,6 +66,23 @@ test('CLI snapshot --date labels a saved feed; refused without --file', () => {
   const r = spawnSync(process.execPath, ['youtube/snapshot.js', '--file', FIX, '--date', '2026-11-27', '--dir', d], { cwd: ROOT, encoding: 'utf8' });
   assert.strictEqual(r.status, 0, r.stderr);
   assert.ok(ledger.readSnapshots(d).every(x => x.date === '2026-11-27'));
-  const bad = spawnSync(process.execPath, ['youtube/snapshot.js', '--date', '2026-11-27', '--dir', tmp()], { cwd: ROOT, encoding: 'utf8' });
+  // Must refuse before any network call: fetch is replaced so a live request would show up in stderr.
+  const code = "globalThis.fetch=()=>{throw new Error('NETWORK USED')};require('./youtube/snapshot.js').main(['--date','2026-11-27','--dir',process.argv[1]]).then(()=>process.exit(0),e=>{console.error(e.message);process.exit(1)})";
+  const bad = spawnSync(process.execPath, ['-e', code, tmp()], { cwd: ROOT, encoding: 'utf8' });
   assert.strictEqual(bad.status, 1);
+  assert.doesNotMatch(bad.stderr, /NETWORK USED/);
+  assert.match(bad.stderr, /only allowed with --file/);
+});
+
+test('CLI --check ignores the own plan row of the title in any spelling', () => {
+  const d = tmp();
+  ledger.writePlan(d, [{ date: '2026-12-13', time: '10:00', pillar: 'fitness50', title: 'Knees at 55', hook: 'h', subscribe_reason: 's' }]);
+  const r = spawnSync(process.execPath, ['youtube/dedupe.js', '--check', 'knees at 55!', '--dir', d], { cwd: ROOT, encoding: 'utf8' });
+  assert.strictEqual(r.status, 0);
+});
+
+test('snapshot rows record their source', () => {
+  const d = tmp();
+  runSnapshot({ xml, date: '2026-11-27', dir: d, source: 'file:f.xml' });
+  assert.ok(ledger.readSnapshots(d).every(r => r.source === 'file:f.xml' && !('fetchedAt' in r)));
 });

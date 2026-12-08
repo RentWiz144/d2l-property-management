@@ -6,7 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const { normalizeTitle } = require('./lib/feed');
-const { detroitParts } = require('./lib/shabbat');
+const { detroitParts, detroitToDate } = require('./lib/shabbat');
 const ledger = require('./lib/ledger');
 
 const MIN_AGE_HOURS = 72;
@@ -33,12 +33,14 @@ function buildScorecard({ snapshots, plan = [], status = [], subs = [], now = ne
     const prior = snapshots.filter(s => s.videoId === r.videoId && s.date < r.date).sort((a, b) => (a.date < b.date ? 1 : -1))[0];
     const st = statusBy.get(r.videoId);
     const pub = Date.parse(r.published);
+    // Age at snapshot time: fetch time when recorded, else the start of the snapshot's Detroit day (never overstates age).
+    const snapAt = r.fetchedAt ? Date.parse(r.fetchedAt) : detroitToDate(r.date, '00:00').getTime();
     return {
       videoId: r.videoId, title: r.title, published: r.published,
       pillar: p ? p.pillar : 'unplanned',
       format: p && p.format ? p.format : null,
       views: r.views,
-      ageHours: Number.isFinite(pub) ? (now.getTime() - pub) / 3.6e6 : null,
+      ageHours: Number.isFinite(pub) ? (snapAt - pub) / 3.6e6 : null,
       delta: prior && r.views !== null && prior.views !== null ? r.views - prior.views : null,
       state: st || (inNewest.has(r.videoId) ? 'live' : 'left-feed'),
     };
@@ -66,7 +68,8 @@ function buildScorecard({ snapshots, plan = [], status = [], subs = [], now = ne
     formats[f] = { count: vs.length, median: median(vs.map(v => v.views)) };
   }
 
-  const s = [...subs].filter(x => x.date && x.subscribers !== '').sort((a, b) => (a.date < b.date ? -1 : 1));
+  const badSubs = subs.filter(x => !x.date || !/^\d+$/.test(String(x.subscribers || '').trim()));
+  const s = subs.filter(x => !badSubs.includes(x)).sort((a, b) => (a.date < b.date ? -1 : 1));
   const last = s[s.length - 1], prev = s[s.length - 2];
   const subscribers = {
     latest: last ? Number(last.subscribers) : null,
@@ -84,9 +87,15 @@ function buildScorecard({ snapshots, plan = [], status = [], subs = [], now = ne
   if (!plan.length) notes.push('No plan.csv rows, so no baseline.');
   else if (baseline === null) notes.push(`No planned Short is ${MIN_AGE_HOURS}h old yet, so no baseline.`);
   if (baseline === 0) notes.push('Baseline is 0 views, so no verdicts.');
+  if (badSubs.length) notes.push(`${badSubs.length} row(s) in subs.csv skipped: need a date and a whole number.`);
+  if (newest) {
+    const src = [...new Set(snapshots.filter(r => r.date === newest).map(r => r.source).filter(Boolean))];
+    for (const x of src) if (x.startsWith('file:')) notes.push(`Newest snapshot was loaded from a saved file (${x.slice(5)}), not fetched live.`);
+  }
   if (!last) notes.push('Subscriber count not recorded (add a row to ledger/subs.csv from YouTube Studio).');
   notes.push('Public feed only: no impressions, retention, traffic sources or subscribers per video.');
-  const unposted = plan.filter(p => !p.video_id && !videos.some(v => v.pillar !== 'unplanned' && normalizeTitle(v.title) === normalizeTitle(p.title)));
+  const ids = new Set(videos.map(v => v.videoId));
+  const unposted = plan.filter(p => (p.video_id ? !ids.has(p.video_id) : !videos.some(v => normalizeTitle(v.title) === normalizeTitle(p.title))));
   if (unposted.length) notes.push(`${unposted.length} planned Shorts not found in the feed yet.`);
   for (const v of videos.filter(x => x.state === 'left-feed')) notes.push(`${v.videoId} left the feed (aged out or unknown); last known views kept.`);
 
@@ -116,9 +125,11 @@ function main(args) {
   const dir = ledger.argValue(args, '--dir', ledger.DEFAULT_DIR);
   const out = ledger.argValue(args, '--out', path.join(__dirname, 'reports'));
   const vfile = path.join(out, 'verdicts.json');
-  const previous = fs.existsSync(vfile) ? JSON.parse(fs.readFileSync(vfile, 'utf8')).verdicts || {} : {};
   const now = new Date();
   const today = detroitParts(now).ymd;
+  const saved = fs.existsSync(vfile) ? JSON.parse(fs.readFileSync(vfile, 'utf8')) : null;
+  // A rerun on the same day compares against the scorecard before today's, so it cannot turn BELOW into KILL.
+  const previous = !saved ? {} : saved.date === today ? saved.previous || {} : saved.verdicts || {};
   const sc = buildScorecard({
     snapshots: ledger.readSnapshots(dir), plan: ledger.readPlan(dir), status: ledger.readStatus(dir),
     subs: ledger.readSubs(dir), now, previous,
@@ -126,7 +137,7 @@ function main(args) {
   fs.mkdirSync(out, { recursive: true });
   fs.writeFileSync(path.join(out, `${today}.md`), renderReport(sc, today));
   const verdicts = Object.fromEntries(Object.entries(sc.pillars).map(([k, p]) => [k, p.verdict]));
-  fs.writeFileSync(vfile, JSON.stringify({ date: today, verdicts }, null, 2) + '\n');
+  fs.writeFileSync(vfile, JSON.stringify({ date: today, verdicts, previous }, null, 2) + '\n');
   console.log(`Wrote ${path.join(out, `${today}.md`)}`);
   return 0;
 }
